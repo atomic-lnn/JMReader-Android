@@ -144,6 +144,7 @@ fun JMReaderApp(
                                 store = store,
                                 state = libraryState,
                                 onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                onOpenAuthor = { author -> openSearch(author, SearchScope.AUTHOR) },
                                 onOpenReader = { cfg -> readerConfig = cfg }
                             )
                             MainTab.DISCOVER -> HomeScreen(

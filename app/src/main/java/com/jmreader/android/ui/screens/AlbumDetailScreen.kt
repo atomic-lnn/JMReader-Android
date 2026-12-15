@@ -93,6 +93,8 @@ fun AlbumDetailScreen(
     val scope = rememberCoroutineScope()
 
     val favorites by store.favorites.collectAsState()
+    val favoriteAuthors by store.favoriteAuthors.collectAsState()
+    val favoriteAuthorNames = remember(favoriteAuthors) { favoriteAuthors.map { it.name }.toSet() }
     val history by store.history.collectAsState()
     val downloadedAlbums by store.downloadedAlbums.collectAsState()
     val activeDownloads by store.activeDownloads.collectAsState()
@@ -194,40 +196,57 @@ fun AlbumDetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         cur.authors.forEach { author ->
+                                            val isFavAuthor = favoriteAuthorNames.contains(author.trim())
                                             Surface(
                                                 shape = CircleShape,
                                                 color = jm.card,
-                                                border = BorderStroke(0.6.dp, jm.stroke),
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable { onOpenSearch(author, SearchScope.AUTHOR) }
+                                                border = BorderStroke(0.6.dp, jm.stroke)
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Person,
-                                                        contentDescription = null,
-                                                        tint = jm.textDim,
-                                                        modifier = Modifier.size(13.dp)
-                                                    )
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text(
-                                                        text = author,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = jm.text,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Spacer(Modifier.width(2.dp))
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ChevronRight,
-                                                        contentDescription = "搜索同作者作品",
-                                                        tint = jm.textDim,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .clickable { onOpenSearch(author, SearchScope.AUTHOR) }
+                                                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Person,
+                                                            contentDescription = null,
+                                                            tint = jm.textDim,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            text = author,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = jm.text,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .clickable {
+                                                                val added = store.toggleFavoriteAuthor(author, cur.id)
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    if (added) "已收藏作者 $author" else "已取消收藏作者 $author",
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
+                                                            }
+                                                            .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isFavAuthor) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                                            contentDescription = if (isFavAuthor) "取消收藏作者" else "收藏作者",
+                                                            tint = if (isFavAuthor) jm.starAccent else jm.textDim,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -668,11 +687,24 @@ fun AlbumDetailScreen(
                         if (d.authors.isNotEmpty()) {
                             HorizontalDivider()
                             d.authors.forEach { author ->
+                                val isFavAuthor = favoriteAuthorNames.contains(author.trim())
                                 DropdownMenuItem(
                                     text = { Text("搜索同作者：$author") },
                                     onClick = {
                                         showMenu = false
                                         onOpenSearch(author, SearchScope.AUTHOR)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isFavAuthor) "取消收藏作者：$author" else "收藏作者：$author") },
+                                    onClick = {
+                                        showMenu = false
+                                        val added = store.toggleFavoriteAuthor(author, d.id)
+                                        Toast.makeText(
+                                            context,
+                                            if (added) "已收藏作者 $author" else "已取消收藏作者 $author",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 )
                             }

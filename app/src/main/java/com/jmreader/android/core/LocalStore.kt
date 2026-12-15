@@ -40,6 +40,9 @@ class LocalStore(context: Context) {
     private val _favorites = MutableStateFlow<List<FavoriteItem>>(emptyList())
     val favorites: StateFlow<List<FavoriteItem>> = _favorites.asStateFlow()
 
+    private val _favoriteAuthors = MutableStateFlow<List<FavoriteAuthorItem>>(emptyList())
+    val favoriteAuthors: StateFlow<List<FavoriteAuthorItem>> = _favoriteAuthors.asStateFlow()
+
     private val _history = MutableStateFlow<List<ReadingProgress>>(emptyList())
     val history: StateFlow<List<ReadingProgress>> = _history.asStateFlow()
 
@@ -93,6 +96,7 @@ class LocalStore(context: Context) {
     private fun syncPublished() {
         _settings.value = state.settings
         _favorites.value = state.favorites.values.sortedByDescending { it.added }
+        _favoriteAuthors.value = state.favoriteAuthors.values.sortedByDescending { it.added }
         _history.value = state.history.values.sortedByDescending { it.updated }
         _searches.value = state.searches.toList()
         _downloadedAlbums.value = state.downloads.values.sortedByDescending { it.updatedAt }
@@ -155,6 +159,41 @@ class LocalStore(context: Context) {
             syncPublished()
             scheduleSave()
             true
+        }
+    }
+
+    fun isFavoriteAuthor(name: String): Boolean {
+        val key = name.trim()
+        if (key.isEmpty()) return false
+        return state.favoriteAuthors.containsKey(key)
+    }
+
+    fun toggleFavoriteAuthor(name: String, sampleAlbumId: String = ""): Boolean {
+        val key = name.trim()
+        if (key.isEmpty()) return false
+        return if (state.favoriteAuthors.containsKey(key)) {
+            state.favoriteAuthors.remove(key)
+            syncPublished()
+            scheduleSave()
+            false
+        } else {
+            state.favoriteAuthors[key] = FavoriteAuthorItem(
+                name = key,
+                sampleAlbumId = sampleAlbumId.trim(),
+                added = System.currentTimeMillis() / 1000.0
+            )
+            syncPublished()
+            scheduleSave()
+            true
+        }
+    }
+
+    fun removeFavoriteAuthor(name: String) {
+        val key = name.trim()
+        if (key.isEmpty()) return
+        if (state.favoriteAuthors.remove(key) != null) {
+            syncPublished()
+            scheduleSave()
         }
     }
 
@@ -611,10 +650,20 @@ class LocalStore(context: Context) {
                 })
             }
         }
+        val favAuthorsObj = JSONObject().apply {
+            state.favoriteAuthors.forEach { (k, v) ->
+                put(k, JSONObject().apply {
+                    put("name", v.name)
+                    put("sample_album_id", v.sampleAlbumId)
+                    put("added", v.added)
+                })
+            }
+        }
         val root = JSONObject().apply {
             put("format", "jmreader-backup-v1")
             put("exported_at", System.currentTimeMillis() / 1000.0)
             put("favorites", favsObj)
+            put("favorite_authors", favAuthorsObj)
             put("history", histObj)
             put("searches", JSONArray(state.searches))
             put("bookmarks", bmArr)
@@ -631,7 +680,12 @@ class LocalStore(context: Context) {
         return root.toString(2)
     }
 
-    data class ImportResult(val favorites: Int, val history: Int, val searches: Int)
+    data class ImportResult(
+        val favorites: Int,
+        val history: Int,
+        val searches: Int,
+        val favoriteAuthors: Int = 0
+    )
 
     fun importBackupJson(jsonText: String): ImportResult {
         val root = JSONObject(jsonText)
@@ -654,6 +708,23 @@ class LocalStore(context: Context) {
                 }
                 state.favorites[aid] = FavoriteItem(aid, row.optString("title", ""), authors, added)
                 favCount++
+            }
+        }
+
+        var favAuthorCount = 0
+        root.optJSONObject("favorite_authors")?.let { favAuths ->
+            val keys = favAuths.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val row = favAuths.optJSONObject(rawKey) ?: continue
+                val name = row.optString("name", rawKey).trim()
+                if (name.isEmpty()) continue
+                val added = row.optDouble("added", System.currentTimeMillis() / 1000.0)
+                val cur = state.favoriteAuthors[name]
+                if (cur != null && cur.added > added) continue
+                val sampleId = row.optString("sample_album_id", row.optString("sampleAlbumId", "")).trim()
+                state.favoriteAuthors[name] = FavoriteAuthorItem(name, sampleId, added)
+                favAuthorCount++
             }
         }
 
@@ -728,6 +799,6 @@ class LocalStore(context: Context) {
 
         syncPublished()
         scheduleSave()
-        return ImportResult(favCount, histCount, searchCount)
+        return ImportResult(favCount, histCount, searchCount, favAuthorCount)
     }
 }

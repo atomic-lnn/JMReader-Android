@@ -29,10 +29,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +89,7 @@ fun LibraryScreen(
     store: LocalStore,
     state: LibraryRouteState,
     onOpenAlbum: (String) -> Unit,
+    onOpenAuthor: (String) -> Unit,
     onOpenReader: (ReaderLaunchConfig) -> Unit
 ) {
     val jm = LocalJMColors.current
@@ -93,6 +97,7 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     val favorites by store.favorites.collectAsState()
+    val favoriteAuthors by store.favoriteAuthors.collectAsState()
     val history by store.history.collectAsState()
     val downloads by store.downloadedAlbums.collectAsState()
     val activeDownloads by store.activeDownloads.collectAsState()
@@ -100,12 +105,18 @@ fun LibraryScreen(
     var dialogMessage by remember { mutableStateOf<String?>(null) }
 
     val favGridState = rememberRestorableLazyGridState(state.favScroll)
+    val authorListState = rememberRestorableLazyListState(state.authorScroll)
     val histListState = rememberRestorableLazyListState(state.histScroll)
     val dlListState = rememberRestorableLazyListState(state.dlScroll)
 
     val filteredFavs = remember(favorites, state.filterQuery) {
         if (state.filterQuery.isBlank()) favorites else favorites.filter {
             ChineseTextHelper.matches("${it.title} ${it.authors.joinToString(" ")} ${it.id}", state.filterQuery)
+        }
+    }
+    val filteredAuthors = remember(favoriteAuthors, state.filterQuery) {
+        if (state.filterQuery.isBlank()) favoriteAuthors else favoriteAuthors.filter {
+            ChineseTextHelper.matches(it.name, state.filterQuery)
         }
     }
     val filteredHist = remember(history, state.filterQuery) {
@@ -149,7 +160,7 @@ fun LibraryScreen(
                 color = jm.text,
                 modifier = Modifier.weight(1f)
             )
-            if (state.subTab == 1 && history.isNotEmpty()) {
+            if (state.subTab == 2 && history.isNotEmpty()) {
                 TextButton(onClick = { store.clearHistory() }) {
                     Text("清空历史", fontSize = 12.5.sp, color = jm.textDim)
                 }
@@ -177,7 +188,7 @@ fun LibraryScreen(
                     textStyle = TextStyle(color = jm.text, fontSize = 13.5.sp),
                     cursorBrush = SolidColor(jm.accent),
                     decorationBox = { inner ->
-                        if (state.filterQuery.isEmpty()) Text("筛选书架、历史或离线作品", color = jm.textDim, fontSize = 13.5.sp)
+                        if (state.filterQuery.isEmpty()) Text("筛选书架、作者、历史或离线", color = jm.textDim, fontSize = 13.5.sp)
                         inner()
                     },
                     modifier = Modifier.weight(1f)
@@ -207,9 +218,10 @@ fun LibraryScreen(
         ) {
             Row(modifier = Modifier.padding(3.dp)) {
                 listOf(
-                    "收藏 (${favorites.size})",
-                    "历史 (${history.size})",
-                    "离线 (${downloads.size})"
+                    "收藏(${favorites.size})",
+                    "作者(${favoriteAuthors.size})",
+                    "历史(${history.size})",
+                    "离线(${downloads.size})"
                 ).forEachIndexed { idx, label ->
                     val selected = idx == state.subTab
                     Box(
@@ -223,9 +235,11 @@ fun LibraryScreen(
                     ) {
                         Text(
                             text = label,
-                            fontSize = 12.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) jm.accentForeground else jm.textDim
+                            color = if (selected) jm.accentForeground else jm.textDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -259,6 +273,96 @@ fun LibraryScreen(
             }
 
             1 -> {
+                if (filteredAuthors.isEmpty()) {
+                    EmptyLibraryView("暂无收藏作者")
+                } else {
+                    LazyColumn(
+                        state = authorListState,
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(filteredAuthors, key = { it.name }) { author ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = jm.surface,
+                                border = BorderStroke(0.6.dp, jm.stroke),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenAuthor(author.name) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (author.sampleAlbumId.isNotBlank()) {
+                                        CoverImageView(
+                                            albumId = author.sampleAlbumId,
+                                            store = store,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(jm.card),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Person,
+                                                contentDescription = null,
+                                                tint = jm.textDim,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = author.name,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = jm.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            text = "点击查看该作者全部作品",
+                                            fontSize = 12.sp,
+                                            color = jm.textDim
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            store.removeFavoriteAuthor(author.name)
+                                            Toast.makeText(context, "已取消收藏作者 ${author.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Star,
+                                            contentDescription = "取消收藏作者",
+                                            tint = jm.starAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = jm.textDim,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            2 -> {
                 if (filteredHist.isEmpty()) {
                     EmptyLibraryView("暂无阅读历史")
                 } else {
@@ -324,7 +428,7 @@ fun LibraryScreen(
                 }
             }
 
-            2 -> {
+            3 -> {
                 if (activeDownloads.isEmpty() && filteredDownloads.isEmpty()) {
                     EmptyLibraryView("暂无离线下载作品")
                 } else {

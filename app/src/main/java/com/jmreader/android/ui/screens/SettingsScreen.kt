@@ -123,7 +123,8 @@ fun SettingsScreen(
                 }
                 store.importBackupJson(text)
             }.onSuccess { res ->
-                alertMsg = "导入完成：收藏 ${res.favorites} 项、阅读历史 ${res.history} 项、搜索记录 ${res.searches} 项。"
+                val authorPart = if (res.favoriteAuthors > 0) "、收藏作者 ${res.favoriteAuthors} 位" else ""
+                alertMsg = "导入完成：收藏 ${res.favorites} 项$authorPart、阅读历史 ${res.history} 项、搜索记录 ${res.searches} 项。"
             }.onFailure {
                 alertMsg = "导入失败：${it.message}"
             }

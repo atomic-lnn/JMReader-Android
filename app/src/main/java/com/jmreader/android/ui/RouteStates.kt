@@ -128,6 +128,7 @@ class LibraryRouteState {
     var subTab by mutableIntStateOf(0)
     var filterQuery by mutableStateOf("")
     val favScroll = ScrollPositionHolder()
+    val authorScroll = ScrollPositionHolder()
     val histScroll = ScrollPositionHolder()
     val dlScroll = ScrollPositionHolder()
 }

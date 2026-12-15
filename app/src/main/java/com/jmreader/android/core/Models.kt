@@ -289,6 +289,26 @@ data class FavoriteItem(
     }
 }
 
+data class FavoriteAuthorItem(
+    val name: String,
+    val sampleAlbumId: String = "",
+    val added: Double = 0.0
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("sampleAlbumId", sampleAlbumId)
+        put("added", added)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): FavoriteAuthorItem = FavoriteAuthorItem(
+            name = obj.optString("name").trim(),
+            sampleAlbumId = obj.optString("sampleAlbumId", ""),
+            added = obj.optDouble("added", 0.0)
+        )
+    }
+}
+
 data class DownloadedChapter(
     val id: String,
     val title: String,
@@ -518,6 +538,7 @@ data class AppSettings(
 data class PersistedState(
     val settings: AppSettings = AppSettings(),
     val favorites: MutableMap<String, FavoriteItem> = mutableMapOf(),
+    val favoriteAuthors: MutableMap<String, FavoriteAuthorItem> = mutableMapOf(),
     val history: MutableMap<String, ReadingProgress> = mutableMapOf(),
     val searches: MutableList<String> = mutableListOf(),
     val downloads: MutableMap<String, DownloadedAlbum> = mutableMapOf(),
@@ -529,6 +550,9 @@ data class PersistedState(
         put("settings", settings.toJson())
         put("favorites", JSONObject().apply {
             favorites.forEach { (k, v) -> put(k, v.toJson()) }
+        })
+        put("favoriteAuthors", JSONObject().apply {
+            favoriteAuthors.forEach { (k, v) -> put(k, v.toJson()) }
         })
         put("history", JSONObject().apply {
             history.forEach { (k, v) -> put(k, v.toJson()) }
@@ -552,6 +576,19 @@ data class PersistedState(
                 while (keys.hasNext()) {
                     val key = keys.next()
                     favObj.optJSONObject(key)?.let { favorites[key] = FavoriteItem.fromJson(it) }
+                }
+            }
+
+            val favoriteAuthors = mutableMapOf<String, FavoriteAuthorItem>()
+            obj.optJSONObject("favoriteAuthors")?.let { favAuthObj ->
+                val keys = favAuthObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    favAuthObj.optJSONObject(key)?.let {
+                        val item = FavoriteAuthorItem.fromJson(it)
+                        val k = item.name.ifBlank { key.trim() }
+                        if (k.isNotEmpty()) favoriteAuthors[k] = item.copy(name = k)
+                    }
                 }
             }
 
@@ -600,6 +637,7 @@ data class PersistedState(
             return PersistedState(
                 settings = settings,
                 favorites = favorites,
+                favoriteAuthors = favoriteAuthors,
                 history = history,
                 searches = searches,
                 downloads = downloads,

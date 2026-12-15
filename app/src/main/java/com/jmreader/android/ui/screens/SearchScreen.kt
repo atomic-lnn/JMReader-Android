@@ -1,5 +1,6 @@
 package com.jmreader.android.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,7 +37,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,10 +60,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jmreader.android.core.AlbumSummary
@@ -85,11 +92,14 @@ fun SearchScreen(
     onOpenAlbum: (String) -> Unit
 ) {
     val jm = LocalJMColors.current
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val searches by store.searches.collectAsState()
     val favorites by store.favorites.collectAsState()
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
+    val favoriteAuthors by store.favoriteAuthors.collectAsState()
+    val favoriteAuthorNames = remember(favoriteAuthors) { favoriteAuthors.map { it.name }.toSet() }
 
     var isSearching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -408,6 +418,76 @@ fun SearchScreen(
         }
 
         Spacer(Modifier.height(6.dp))
+
+        if (state.hasSearched && state.searchScope == SearchScope.AUTHOR && state.query.trim().isNotEmpty()) {
+            val authorKey = state.query.trim()
+            val isFavAuthor = favoriteAuthorNames.contains(authorKey)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = jm.surface,
+                border = BorderStroke(0.6.dp, jm.stroke),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = jm.textDim,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "作者：$authorKey",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = jm.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isFavAuthor) jm.accent else jm.card,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                val sampleId = state.results.firstOrNull()?.id.orEmpty()
+                                val added = store.toggleFavoriteAuthor(authorKey, sampleId)
+                                Toast.makeText(
+                                    context,
+                                    if (added) "已收藏作者 $authorKey" else "已取消收藏作者 $authorKey",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isFavAuthor) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = null,
+                                tint = if (isFavAuthor) jm.starAccent else jm.text,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isFavAuthor) "已收藏作者" else "收藏作者",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isFavAuthor) jm.accentForeground else jm.text
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         if (!state.hasSearched) {
             Column(
