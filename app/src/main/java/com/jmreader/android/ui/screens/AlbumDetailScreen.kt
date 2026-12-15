@@ -70,7 +70,9 @@ import com.jmreader.android.core.ChineseTextHelper
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.core.SearchScope
+import com.jmreader.android.ui.AlbumDetailRouteState
 import com.jmreader.android.ui.components.CoverImageView
+import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -80,6 +82,7 @@ import kotlinx.coroutines.launch
 fun AlbumDetailScreen(
     albumId: String,
     store: LocalStore,
+    state: AlbumDetailRouteState,
     onBack: () -> Unit,
     onOpenSearch: (String, SearchScope) -> Unit,
     onOpenReader: (ReaderLaunchConfig) -> Unit
@@ -94,15 +97,12 @@ fun AlbumDetailScreen(
     val downloadedAlbums by store.downloadedAlbums.collectAsState()
     val activeDownloads by store.activeDownloads.collectAsState()
 
-    var detail by remember { mutableStateOf<AlbumDetail?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(state.detail == null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var descending by remember { mutableStateOf(false) }
-    var chapterFilter by remember { mutableStateOf("") }
     var selectingChapters by remember { mutableStateOf(false) }
     var selectedChapterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMenu by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val listState = rememberRestorableLazyListState(state.scroll)
 
     fun copyAlbumId(id: String) {
         clipboard.setText(AnnotatedString(id))
@@ -113,7 +113,7 @@ fun AlbumDetailScreen(
         isLoading = true
         errorMsg = null
         try {
-            detail = store.api.album(albumId, forceRefresh = forceRefresh)
+            state.detail = store.api.album(albumId, forceRefresh = forceRefresh)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -124,7 +124,9 @@ fun AlbumDetailScreen(
     }
 
     LaunchedEffect(albumId) {
-        load(forceRefresh = false)
+        if (state.detail == null) {
+            load(forceRefresh = false)
+        }
     }
 
     Box(
@@ -133,7 +135,7 @@ fun AlbumDetailScreen(
             .background(jm.background)
             .statusBarsPadding()
     ) {
-        val cur = detail
+        val cur = state.detail
         when {
             isLoading && cur == null -> LoadingStateView("加载详情…")
             errorMsg != null && cur == null -> ErrorStateView(errorMsg!!) {
@@ -145,11 +147,11 @@ fun AlbumDetailScreen(
                 val isDownloading = activeDownloads.any { it.albumId == cur.id && it.status == com.jmreader.android.core.DownloadTaskState.Status.RUNNING }
                 val isDownloaded = downloadedAlbums.any { it.id == cur.id }
 
-                val baseChapters = remember(cur.chapters, descending) {
-                    if (descending) cur.chapters.reversed() else cur.chapters
+                val baseChapters = remember(cur.chapters, state.descending) {
+                    if (state.descending) cur.chapters.reversed() else cur.chapters
                 }
-                val filteredChapters = remember(baseChapters, chapterFilter) {
-                    val needle = chapterFilter.trim()
+                val filteredChapters = remember(baseChapters, state.chapterFilter) {
+                    val needle = state.chapterFilter.trim()
                     if (needle.isEmpty()) baseChapters else baseChapters.filter {
                         ChineseTextHelper.matches(it.title, needle) || it.index.toString().contains(needle)
                     }
@@ -421,7 +423,7 @@ fun AlbumDetailScreen(
                                     color = jm.card,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { descending = !descending }
+                                        .clickable { state.descending = !state.descending }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -435,7 +437,7 @@ fun AlbumDetailScreen(
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Text(
-                                            text = if (descending) "降序" else "升序",
+                                            text = if (state.descending) "降序" else "升序",
                                             fontSize = 12.sp,
                                             color = jm.text
                                         )
@@ -445,8 +447,8 @@ fun AlbumDetailScreen(
 
                             if (cur.chapters.size > 8) {
                                 OutlinedTextField(
-                                    value = chapterFilter,
-                                    onValueChange = { chapterFilter = it },
+                                    value = state.chapterFilter,
+                                    onValueChange = { state.chapterFilter = it },
                                     singleLine = true,
                                     placeholder = { Text("筛选章节名称或序号") },
                                     modifier = Modifier.fillMaxWidth()
@@ -630,7 +632,7 @@ fun AlbumDetailScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = detail != null) { showMenu = true }
+                        .clickable(enabled = state.detail != null) { showMenu = true }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -652,7 +654,7 @@ fun AlbumDetailScreen(
                             scope.launch { load(forceRefresh = true) }
                         }
                     )
-                    if ((detail?.chapters?.size ?: 0) > 1) {
+                    if ((state.detail?.chapters?.size ?: 0) > 1) {
                         DropdownMenuItem(
                             text = { Text(if (selectingChapters) "退出选章" else "选章下载") },
                             onClick = {
@@ -662,7 +664,7 @@ fun AlbumDetailScreen(
                             }
                         )
                     }
-                    detail?.let { d ->
+                    state.detail?.let { d ->
                         if (d.authors.isNotEmpty()) {
                             HorizontalDivider()
                             d.authors.forEach { author ->

@@ -67,7 +67,9 @@ import com.jmreader.android.core.SearchOrder
 import com.jmreader.android.core.SearchRequest
 import com.jmreader.android.core.SearchScope
 import com.jmreader.android.core.SearchTimeRange
+import com.jmreader.android.ui.SearchRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
+import com.jmreader.android.ui.rememberRestorableLazyGridState
 import com.jmreader.android.ui.theme.LocalJMColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -77,7 +79,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SearchScreen(
     store: LocalStore,
-    initialRequest: SearchRequest? = null,
+    state: SearchRouteState,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit
 ) {
@@ -88,52 +90,39 @@ fun SearchScreen(
     val favorites by store.favorites.collectAsState()
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
 
-    var query by remember { mutableStateOf(initialRequest?.keyword ?: "") }
-    var searchScope by remember { mutableStateOf(initialRequest?.scope ?: SearchScope.ALL) }
-    var effectiveScope by remember { mutableStateOf<SearchScope?>(null) }
-    var searchOrder by remember { mutableStateOf(SearchOrder.LATEST) }
-    var timeRange by remember { mutableStateOf(SearchTimeRange.ALL) }
-    var activeCategory by remember { mutableStateOf<JMComicCategory?>(null) }
-
-    var hotTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var results by remember { mutableStateOf<List<AlbumSummary>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var canLoadMore by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var hasSearched by remember { mutableStateOf(initialRequest != null) }
-
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var searchGen by remember { mutableIntStateOf(0) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberRestorableLazyGridState(state.scroll)
 
     fun triggerSearch(reset: Boolean) {
-        val trimmed = query.trim()
-        val cat = activeCategory
+        val trimmed = state.query.trim()
+        val cat = state.activeCategory
         if (trimmed.isEmpty() && cat == null) return
         if (!reset && isSearching) return
 
         if (reset) {
             focusManager.clearFocus()
             searchJob?.cancel()
-            results = emptyList()
-            page = 1
-            canLoadMore = false
-            effectiveScope = null
+            state.results = emptyList()
+            state.page = 1
+            state.canLoadMore = false
+            state.effectiveScope = null
+            state.scroll.reset()
         }
 
         val gen = ++searchGen
         isSearching = true
-        errorMsg = null
-        hasSearched = true
-        val targetPage = if (reset) 1 else page + 1
+        state.errorMsg = null
+        state.hasSearched = true
+        val targetPage = if (reset) 1 else state.page + 1
         if (reset && trimmed.isNotEmpty()) {
             store.addSearch(trimmed)
         }
 
-        val currentOrder = searchOrder
-        val currentScope = if (reset) searchScope else (effectiveScope ?: searchScope)
-        val currentTimeRange = timeRange
+        val currentOrder = state.searchOrder
+        val currentScope = if (reset) state.searchScope else (state.effectiveScope ?: state.searchScope)
+        val currentTimeRange = state.timeRange
 
         searchJob = scope.launch {
             try {
@@ -151,15 +140,15 @@ fun SearchScreen(
                     )
                     if (gen != searchGen) return@launch
                     if (reset) {
-                        results = resp.items
-                        page = 1
-                        effectiveScope = resp.effectiveScope
+                        state.results = resp.items
+                        state.page = 1
+                        state.effectiveScope = resp.effectiveScope
                     } else {
-                        val existing = results.map { it.id }.toSet()
-                        results = results + resp.items.filter { !existing.contains(it.id) }
-                        page = targetPage
+                        val existing = state.results.map { it.id }.toSet()
+                        state.results = state.results + resp.items.filter { !existing.contains(it.id) }
+                        state.page = targetPage
                     }
-                    canLoadMore = resp.items.size >= 20
+                    state.canLoadMore = resp.items.size >= 20
                 } else if (cat != null) {
                     val resp = store.api.categoryFilter(
                         category = cat,
@@ -169,20 +158,20 @@ fun SearchScreen(
                     )
                     if (gen != searchGen) return@launch
                     if (reset) {
-                        results = resp.items
-                        page = 1
+                        state.results = resp.items
+                        state.page = 1
                     } else {
-                        val existing = results.map { it.id }.toSet()
-                        results = results + resp.items.filter { !existing.contains(it.id) }
-                        page = targetPage
+                        val existing = state.results.map { it.id }.toSet()
+                        state.results = state.results + resp.items.filter { !existing.contains(it.id) }
+                        state.page = targetPage
                     }
-                    canLoadMore = resp.items.size >= 20
+                    state.canLoadMore = resp.items.size >= 20
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (gen != searchGen) return@launch
-                if (results.isEmpty()) errorMsg = e.message ?: "搜索失败"
+                if (state.results.isEmpty()) state.errorMsg = e.message ?: "搜索失败"
             } finally {
                 if (gen == searchGen) {
                     isSearching = false
@@ -192,24 +181,26 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (hotTags.isEmpty()) {
-            hotTags = store.api.hotTags()
+        if (state.hotTags.isEmpty()) {
+            state.hotTags = store.api.hotTags()
         }
     }
 
-    LaunchedEffect(initialRequest?.id) {
-        if (initialRequest != null) {
-            query = initialRequest.keyword
-            searchScope = initialRequest.scope
-            activeCategory = null
+    LaunchedEffect(state) {
+        val req = state.initialRequest
+        if (req != null && !state.initialSearchTriggered) {
+            state.initialSearchTriggered = true
+            state.query = req.keyword
+            state.searchScope = req.scope
+            state.activeCategory = null
             triggerSearch(reset = true)
         }
     }
 
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            results.isNotEmpty() && canLoadMore && !isSearching && lastVisible >= results.size - 6
+            state.results.isNotEmpty() && state.canLoadMore && !isSearching && lastVisible >= state.results.size - 6
         }
     }
     LaunchedEffect(shouldLoadMore) {
@@ -229,7 +220,7 @@ fun SearchScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { focusManager.clearFocus(); onBack() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = jm.text)
             }
             Surface(
@@ -252,10 +243,10 @@ fun SearchScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     BasicTextField(
-                        value = query,
+                        value = state.query,
                         onValueChange = {
-                            query = it
-                            if (it.isNotBlank()) activeCategory = null
+                            state.query = it
+                            if (it.isNotBlank()) state.activeCategory = null
                         },
                         singleLine = true,
                         textStyle = TextStyle(color = jm.text, fontSize = 14.sp),
@@ -265,14 +256,14 @@ fun SearchScreen(
                             triggerSearch(reset = true)
                         }),
                         decorationBox = { inner ->
-                            if (query.isEmpty()) {
+                            if (state.query.isEmpty()) {
                                 Text("搜标题、作者、标签或 JM 车号", color = jm.textDim, fontSize = 14.sp)
                             }
                             inner()
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    if (query.isNotEmpty()) {
+                    if (state.query.isNotEmpty()) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "清空",
@@ -280,15 +271,16 @@ fun SearchScreen(
                             modifier = Modifier
                                 .size(18.dp)
                                 .clickable {
-                                    query = ""
-                                    if (activeCategory == null) {
+                                    state.query = ""
+                                    if (state.activeCategory == null) {
                                         searchJob?.cancel()
                                         searchGen++
                                         isSearching = false
-                                        errorMsg = null
-                                        hasSearched = false
-                                        results = emptyList()
-                                        effectiveScope = null
+                                        state.errorMsg = null
+                                        state.hasSearched = false
+                                        state.results = emptyList()
+                                        state.effectiveScope = null
+                                        state.scroll.reset()
                                     }
                                 }
                         )
@@ -304,7 +296,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable {
-                        activeCategory = null
+                        state.activeCategory = null
                         triggerSearch(reset = true)
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -322,12 +314,12 @@ fun SearchScreen(
             SearchScope.entries.forEach { sc ->
                 FilterChipPill(
                     label = sc.title,
-                    selected = sc == searchScope,
+                    selected = sc == state.searchScope,
                     onClick = {
-                        if (sc != searchScope) {
-                            searchScope = sc
-                            effectiveScope = null
-                            if (query.isNotBlank()) {
+                        if (sc != state.searchScope) {
+                            state.searchScope = sc
+                            state.effectiveScope = null
+                            if (state.query.isNotBlank()) {
                                 triggerSearch(reset = true)
                             }
                         }
@@ -338,11 +330,11 @@ fun SearchScreen(
             SearchTimeRange.entries.forEach { tr ->
                 FilterChipPill(
                     label = tr.title,
-                    selected = tr == timeRange,
+                    selected = tr == state.timeRange,
                     onClick = {
-                        if (tr != timeRange) {
-                            timeRange = tr
-                            if (query.isNotBlank()) {
+                        if (tr != state.timeRange) {
+                            state.timeRange = tr
+                            if (state.query.isNotBlank()) {
                                 triggerSearch(reset = true)
                             }
                         }
@@ -362,11 +354,11 @@ fun SearchScreen(
             SearchOrder.entries.forEach { ord ->
                 FilterChipPill(
                     label = ord.title,
-                    selected = ord == searchOrder,
+                    selected = ord == state.searchOrder,
                     onClick = {
-                        if (ord != searchOrder) {
-                            searchOrder = ord
-                            if (query.isNotBlank() || activeCategory != null) {
+                        if (ord != state.searchOrder) {
+                            state.searchOrder = ord
+                            if (state.query.isNotBlank() || state.activeCategory != null) {
                                 triggerSearch(reset = true)
                             }
                         }
@@ -386,10 +378,10 @@ fun SearchScreen(
             JMComicCategory.entries.forEach { cat ->
                 FilterChipPill(
                     label = "分类:${cat.title}",
-                    selected = activeCategory == cat && query.isBlank(),
+                    selected = state.activeCategory == cat && state.query.isBlank(),
                     onClick = {
-                        query = ""
-                        activeCategory = cat
+                        state.query = ""
+                        state.activeCategory = cat
                         triggerSearch(reset = true)
                     }
                 )
@@ -398,7 +390,7 @@ fun SearchScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        if (!hasSearched) {
+        if (!state.hasSearched) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -432,8 +424,8 @@ fun SearchScreen(
                     ) {
                         searches.forEach { kw ->
                             FilterChipPill(label = kw, selected = false) {
-                                query = kw
-                                activeCategory = null
+                                state.query = kw
+                                state.activeCategory = null
                                 triggerSearch(reset = true)
                             }
                         }
@@ -441,7 +433,7 @@ fun SearchScreen(
                     Spacer(Modifier.height(18.dp))
                 }
 
-                if (hotTags.isNotEmpty()) {
+                if (state.hotTags.isNotEmpty()) {
                     Text(
                         text = "热门标签",
                         fontSize = 14.sp,
@@ -453,11 +445,11 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        hotTags.take(36).forEach { tag ->
+                        state.hotTags.take(36).forEach { tag ->
                             FilterChipPill(label = "#$tag", selected = false) {
-                                query = tag
-                                searchScope = SearchScope.TAG
-                                activeCategory = null
+                                state.query = tag
+                                state.searchScope = SearchScope.TAG
+                                state.activeCategory = null
                                 triggerSearch(reset = true)
                             }
                         }
@@ -466,11 +458,11 @@ fun SearchScreen(
             }
         } else {
             when {
-                isSearching && results.isEmpty() -> LoadingStateView("正在搜索…")
-                errorMsg != null && results.isEmpty() -> ErrorStateView(errorMsg!!) {
+                isSearching && state.results.isEmpty() -> LoadingStateView("正在搜索…")
+                state.errorMsg != null && state.results.isEmpty() -> ErrorStateView(state.errorMsg!!) {
                     triggerSearch(reset = true)
                 }
-                results.isEmpty() -> {
+                state.results.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("未找到相关作品", fontSize = 14.sp, color = jm.textDim)
                     }
@@ -483,15 +475,18 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(results, key = { it.id }) { item ->
+                        items(state.results, key = { it.id }) { item ->
                             AlbumGridCard(
                                 album = item,
                                 isFavorite = favoriteIds.contains(item.id),
                                 store = store,
-                                onClick = { onOpenAlbum(item.id) }
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    onOpenAlbum(item.id)
+                                }
                             )
                         }
-                        if (isSearching && results.isNotEmpty()) {
+                        if (isSearching && state.results.isNotEmpty()) {
                             item(span = { GridItemSpan(3) }) {
                                 Box(
                                     modifier = Modifier

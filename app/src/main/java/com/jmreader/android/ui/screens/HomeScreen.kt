@@ -66,8 +66,12 @@ import com.jmreader.android.core.JMComicCategory
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.PromoteSection
 import com.jmreader.android.core.RankingKind
+import com.jmreader.android.ui.HomeRouteState
+import com.jmreader.android.ui.PromoteMoreRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.DirectCodeDialog
+import com.jmreader.android.ui.rememberRestorableLazyGridState
+import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -76,6 +80,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     store: LocalStore,
+    state: HomeRouteState,
     onOpenAlbum: (String) -> Unit,
     onOpenPromoteSection: (PromoteSection) -> Unit
 ) {
@@ -84,33 +89,22 @@ fun HomeScreen(
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(DiscoverSectionTab.PROMOTE) }
     var showDirectDialog by remember { mutableStateOf(false) }
 
-    val promoteListState = rememberLazyListState()
-    val latestGridState = rememberLazyGridState()
-    val rankingGridState = rememberLazyGridState()
+    val promoteListState = rememberRestorableLazyListState(state.promoteScroll)
+    val latestGridState = rememberRestorableLazyGridState(state.latestScroll)
+    val rankingGridState = rememberRestorableLazyGridState(state.rankingScroll)
 
     // 推荐专题
-    var promoteSections by remember { mutableStateOf<List<PromoteSection>>(emptyList()) }
     var promoteLoading by remember { mutableStateOf(false) }
     var promoteError by remember { mutableStateOf<String?>(null) }
 
     // 最新
-    var latestItems by remember { mutableStateOf<List<AlbumSummary>>(emptyList()) }
-    var latestPage by remember { mutableIntStateOf(1) }
-    var latestCanLoadMore by remember { mutableStateOf(true) }
     var latestLoading by remember { mutableStateOf(false) }
     var latestError by remember { mutableStateOf<String?>(null) }
 
     // 热门榜
-    var selectedRanking by remember { mutableStateOf(RankingKind.WEEK) }
-    var selectedCategory by remember { mutableStateOf(JMComicCategory.ALL) }
-    var rankingItems by remember { mutableStateOf<List<AlbumSummary>>(emptyList()) }
-    var rankingPage by remember { mutableIntStateOf(1) }
-    var rankingCanLoadMore by remember { mutableStateOf(true) }
     var rankingLoading by remember { mutableStateOf(false) }
-    var rankingFallback by remember { mutableStateOf(false) }
     var rankingError by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadPromote(forceRefresh: Boolean = false) {
@@ -118,7 +112,7 @@ fun HomeScreen(
         promoteLoading = true
         promoteError = null
         try {
-            promoteSections = store.api.promoteSections(forceRefresh)
+            state.promoteSections = store.api.promoteSections(forceRefresh)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -132,23 +126,23 @@ fun HomeScreen(
         if (latestLoading) return
         latestLoading = true
         latestError = null
-        val target = if (reset) 1 else latestPage + 1
+        val target = if (reset) 1 else state.latestPage + 1
         try {
             val fetched = store.api.latest(target)
             if (reset) {
-                latestItems = fetched
-                latestPage = 1
+                state.latestItems = fetched
+                state.latestPage = 1
             } else {
-                val existing = latestItems.map { it.id }.toSet()
+                val existing = state.latestItems.map { it.id }.toSet()
                 val more = fetched.filter { !existing.contains(it.id) }
-                latestItems = latestItems + more
-                latestPage = target
+                state.latestItems = state.latestItems + more
+                state.latestPage = target
             }
-            latestCanLoadMore = fetched.size >= 20
+            state.latestCanLoadMore = fetched.size >= 20
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (latestItems.isEmpty()) latestError = e.message ?: "加载失败"
+            if (state.latestItems.isEmpty()) latestError = e.message ?: "加载失败"
         } finally {
             latestLoading = false
         }
@@ -158,34 +152,34 @@ fun HomeScreen(
         if (rankingLoading) return
         rankingLoading = true
         rankingError = null
-        val target = if (reset) 1 else rankingPage + 1
+        val target = if (reset) 1 else state.rankingPage + 1
         try {
-            val resp = store.api.ranking(selectedRanking, selectedCategory, target, forceRefresh)
-            rankingFallback = resp.fallbackToWeek
+            val resp = store.api.ranking(state.selectedRanking, state.selectedCategory, target, forceRefresh)
+            state.rankingFallback = resp.fallbackToWeek
             if (reset) {
-                rankingItems = resp.items
-                rankingPage = 1
+                state.rankingItems = resp.items
+                state.rankingPage = 1
             } else {
-                val existing = rankingItems.map { it.id }.toSet()
+                val existing = state.rankingItems.map { it.id }.toSet()
                 val more = resp.items.filter { !existing.contains(it.id) }
-                rankingItems = rankingItems + more
-                rankingPage = target
+                state.rankingItems = state.rankingItems + more
+                state.rankingPage = target
             }
-            rankingCanLoadMore = resp.items.size >= 20
+            state.rankingCanLoadMore = resp.items.size >= 20
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (rankingItems.isEmpty()) rankingError = e.message ?: "加载失败"
+            if (state.rankingItems.isEmpty()) rankingError = e.message ?: "加载失败"
         } finally {
             rankingLoading = false
         }
     }
 
-    LaunchedEffect(activeTab) {
-        when (activeTab) {
-            DiscoverSectionTab.PROMOTE -> if (promoteSections.isEmpty()) loadPromote()
-            DiscoverSectionTab.LATEST -> if (latestItems.isEmpty()) loadLatest(reset = true)
-            DiscoverSectionTab.RANKING -> if (rankingItems.isEmpty()) loadRanking(reset = true)
+    LaunchedEffect(state.activeTab) {
+        when (state.activeTab) {
+            DiscoverSectionTab.PROMOTE -> if (state.promoteSections.isEmpty()) loadPromote()
+            DiscoverSectionTab.LATEST -> if (state.latestItems.isEmpty()) loadLatest(reset = true)
+            DiscoverSectionTab.RANKING -> if (state.rankingItems.isEmpty()) loadRanking(reset = true)
         }
     }
 
@@ -255,13 +249,13 @@ fun HomeScreen(
         ) {
             Row(modifier = Modifier.padding(3.dp)) {
                 DiscoverSectionTab.entries.forEach { tab ->
-                    val selected = tab == activeTab
+                    val selected = tab == state.activeTab
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(CircleShape)
                             .background(if (selected) jm.accent else Color.Transparent)
-                            .clickable { activeTab = tab }
+                            .clickable { state.activeTab = tab }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -278,18 +272,18 @@ fun HomeScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        when (activeTab) {
+        when (state.activeTab) {
             DiscoverSectionTab.PROMOTE -> {
                 PullToRefreshBox(
-                    isRefreshing = promoteLoading && promoteSections.isNotEmpty(),
+                    isRefreshing = promoteLoading && state.promoteSections.isNotEmpty(),
                     onRefresh = { scope.launch { loadPromote(forceRefresh = true) } },
                     modifier = Modifier.fillMaxSize()
                 ) {
                     when {
-                        promoteLoading && promoteSections.isEmpty() -> {
+                        promoteLoading && state.promoteSections.isEmpty() -> {
                             LoadingStateView("正在加载推荐专题…")
                         }
-                        promoteError != null && promoteSections.isEmpty() -> {
+                        promoteError != null && state.promoteSections.isEmpty() -> {
                             ErrorStateView(promoteError!!) {
                                 scope.launch { loadPromote(forceRefresh = true) }
                             }
@@ -300,7 +294,7 @@ fun HomeScreen(
                                 contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp)
                             ) {
-                                items(promoteSections, key = { "${it.type}:${it.id}:${it.title}" }) { sec ->
+                                items(state.promoteSections, key = { "${it.type}:${it.id}:${it.title}" }) { sec ->
                                     Column {
                                         Row(
                                             modifier = Modifier
@@ -357,10 +351,10 @@ fun HomeScreen(
             }
 
             DiscoverSectionTab.LATEST -> {
-                val shouldLoadMore by remember {
+                val shouldLoadMore by remember(latestGridState) {
                     derivedStateOf {
                         val lastVisible = latestGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        latestItems.isNotEmpty() && latestCanLoadMore && !latestLoading && lastVisible >= latestItems.size - 6
+                        state.latestItems.isNotEmpty() && state.latestCanLoadMore && !latestLoading && lastVisible >= state.latestItems.size - 6
                     }
                 }
                 LaunchedEffect(shouldLoadMore) {
@@ -368,13 +362,13 @@ fun HomeScreen(
                 }
 
                 PullToRefreshBox(
-                    isRefreshing = latestLoading && latestItems.isNotEmpty(),
+                    isRefreshing = latestLoading && state.latestItems.isNotEmpty(),
                     onRefresh = { scope.launch { loadLatest(reset = true) } },
                     modifier = Modifier.fillMaxSize()
                 ) {
                     when {
-                        latestLoading && latestItems.isEmpty() -> LoadingStateView("正在加载最新作品…")
-                        latestError != null && latestItems.isEmpty() -> ErrorStateView(latestError!!) {
+                        latestLoading && state.latestItems.isEmpty() -> LoadingStateView("正在加载最新作品…")
+                        latestError != null && state.latestItems.isEmpty() -> ErrorStateView(latestError!!) {
                             scope.launch { loadLatest(reset = true) }
                         }
                         else -> {
@@ -385,7 +379,7 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(latestItems, key = { it.id }) { item ->
+                                items(state.latestItems, key = { it.id }) { item ->
                                     AlbumGridCard(
                                         album = item,
                                         isFavorite = favoriteIds.contains(item.id),
@@ -393,7 +387,7 @@ fun HomeScreen(
                                         onClick = { onOpenAlbum(item.id) }
                                     )
                                 }
-                                if (latestLoading && latestItems.isNotEmpty()) {
+                                if (latestLoading && state.latestItems.isNotEmpty()) {
                                     item(span = { GridItemSpan(3) }) {
                                         Box(
                                             modifier = Modifier
@@ -412,10 +406,10 @@ fun HomeScreen(
             }
 
             DiscoverSectionTab.RANKING -> {
-                val shouldLoadMore by remember {
+                val shouldLoadMore by remember(rankingGridState) {
                     derivedStateOf {
                         val lastVisible = rankingGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        rankingItems.isNotEmpty() && rankingCanLoadMore && !rankingLoading && lastVisible >= rankingItems.size - 6
+                        state.rankingItems.isNotEmpty() && state.rankingCanLoadMore && !rankingLoading && lastVisible >= state.rankingItems.size - 6
                     }
                 }
                 LaunchedEffect(shouldLoadMore) {
@@ -434,11 +428,12 @@ fun HomeScreen(
                         RankingKind.entries.forEach { kind ->
                             FilterChipPill(
                                 label = kind.title,
-                                selected = kind == selectedRanking,
+                                selected = kind == state.selectedRanking,
                                 onClick = {
-                                    if (kind != selectedRanking) {
-                                        selectedRanking = kind
-                                        rankingItems = emptyList()
+                                    if (kind != state.selectedRanking) {
+                                        state.selectedRanking = kind
+                                        state.rankingItems = emptyList()
+                                        state.rankingScroll.reset()
                                         scope.launch {
                                             rankingGridState.scrollToItem(0)
                                             loadRanking(reset = true)
@@ -460,11 +455,12 @@ fun HomeScreen(
                         JMComicCategory.entries.forEach { cat ->
                             FilterChipPill(
                                 label = cat.title,
-                                selected = cat == selectedCategory,
+                                selected = cat == state.selectedCategory,
                                 onClick = {
-                                    if (cat != selectedCategory) {
-                                        selectedCategory = cat
-                                        rankingItems = emptyList()
+                                    if (cat != state.selectedCategory) {
+                                        state.selectedCategory = cat
+                                        state.rankingItems = emptyList()
+                                        state.rankingScroll.reset()
                                         scope.launch {
                                             rankingGridState.scrollToItem(0)
                                             loadRanking(reset = true)
@@ -475,7 +471,7 @@ fun HomeScreen(
                         }
                     }
 
-                    if (rankingFallback) {
+                    if (state.rankingFallback) {
                         Text(
                             text = "今日榜单凌晨重置暂无数据，已自动回退显示本周热门",
                             fontSize = 11.5.sp,
@@ -485,13 +481,13 @@ fun HomeScreen(
                     }
 
                     PullToRefreshBox(
-                        isRefreshing = rankingLoading && rankingItems.isNotEmpty(),
+                        isRefreshing = rankingLoading && state.rankingItems.isNotEmpty(),
                         onRefresh = { scope.launch { loadRanking(reset = true, forceRefresh = true) } },
                         modifier = Modifier.fillMaxSize()
                     ) {
                         when {
-                            rankingLoading && rankingItems.isEmpty() -> LoadingStateView("正在加载榜单…")
-                            rankingError != null && rankingItems.isEmpty() -> ErrorStateView(rankingError!!) {
+                            rankingLoading && state.rankingItems.isEmpty() -> LoadingStateView("正在加载榜单…")
+                            rankingError != null && state.rankingItems.isEmpty() -> ErrorStateView(rankingError!!) {
                                 scope.launch { loadRanking(reset = true, forceRefresh = true) }
                             }
                             else -> {
@@ -502,7 +498,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    items(rankingItems, key = { it.id }) { item ->
+                                    items(state.rankingItems, key = { it.id }) { item ->
                                         AlbumGridCard(
                                             album = item,
                                             isFavorite = favoriteIds.contains(item.id),
@@ -510,7 +506,7 @@ fun HomeScreen(
                                             onClick = { onOpenAlbum(item.id) }
                                         )
                                     }
-                                    if (rankingLoading && rankingItems.isNotEmpty()) {
+                                    if (rankingLoading && state.rankingItems.isNotEmpty()) {
                                         item(span = { GridItemSpan(3) }) {
                                             Box(
                                                 modifier = Modifier
@@ -534,20 +530,17 @@ fun HomeScreen(
 
 @Composable
 fun PromoteSectionScreen(
-    section: PromoteSection,
+    state: PromoteMoreRouteState,
     store: LocalStore,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit
 ) {
+    val section = state.section
     val jm = LocalJMColors.current
     val favorites by store.favorites.collectAsState()
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
-    val scope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
+    val gridState = rememberRestorableLazyGridState(state.scroll)
 
-    var items by remember { mutableStateOf(section.items) }
-    var page by remember { mutableIntStateOf(1) }
-    var canLoadMore by remember { mutableStateOf(true) }
     var isLoading by remember { mutableStateOf(false) }
 
     suspend fun loadPage(nextPage: Int) {
@@ -556,30 +549,30 @@ fun PromoteSectionScreen(
         try {
             val (fetched, _) = store.api.promoteList(section, nextPage)
             if (nextPage == 1) {
-                items = fetched
+                state.items = fetched
             } else {
-                val existing = items.map { it.id }.toSet()
-                items = items + fetched.filter { !existing.contains(it.id) }
+                val existing = state.items.map { it.id }.toSet()
+                state.items = state.items + fetched.filter { !existing.contains(it.id) }
             }
-            page = nextPage
-            canLoadMore = fetched.size >= 16
+            state.page = nextPage
+            state.canLoadMore = fetched.size >= 16
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            canLoadMore = false
+            state.canLoadMore = false
         } finally {
             isLoading = false
         }
     }
 
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            items.isNotEmpty() && canLoadMore && !isLoading && lastVisible >= items.size - 6
+            state.items.isNotEmpty() && state.canLoadMore && !isLoading && lastVisible >= state.items.size - 6
         }
     }
     LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) loadPage(page + 1)
+        if (shouldLoadMore) loadPage(state.page + 1)
     }
 
     Column(
@@ -619,7 +612,7 @@ fun PromoteSectionScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(items, key = { it.id }) { item ->
+            items(state.items, key = { it.id }) { item ->
                 AlbumGridCard(
                     album = item,
                     isFavorite = favoriteIds.contains(item.id),

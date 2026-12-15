@@ -55,6 +55,8 @@ import com.jmreader.android.BuildConfig
 import com.jmreader.android.core.DomainProbeResult
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.ThemePreference
+import com.jmreader.android.ui.ScrollPositionHolder
+import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
 import com.jmreader.android.ui.theme.formatBytes
 import kotlinx.coroutines.Dispatchers
@@ -71,11 +73,13 @@ import java.util.concurrent.TimeUnit
 
 @Composable
 fun SettingsScreen(
-    store: LocalStore
+    store: LocalStore,
+    scrollHolder: ScrollPositionHolder = remember { ScrollPositionHolder() }
 ) {
     val jm = LocalJMColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberRestorableLazyListState(scrollHolder)
 
     val settings by store.settings.collectAsState()
     val cacheSize by store.cacheSizeBytes.collectAsState()
@@ -192,6 +196,7 @@ fun SettingsScreen(
         )
 
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {

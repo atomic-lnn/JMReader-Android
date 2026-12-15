@@ -17,12 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.PromoteSection
 import com.jmreader.android.core.ReaderLaunchConfig
@@ -50,22 +45,24 @@ sealed class AppRoute {
         override val routeKey: String = "root"
     }
 
-    data class Search(
-        val initialRequest: SearchRequest? = null,
+    class Search(
+        val state: SearchRouteState = SearchRouteState(),
         val id: String = UUID.randomUUID().toString()
     ) : AppRoute() {
         override val routeKey: String = "search:$id"
     }
 
-    data class AlbumDetail(
+    class AlbumDetail(
         val albumId: String,
+        val state: AlbumDetailRouteState = AlbumDetailRouteState(albumId),
         val id: String = UUID.randomUUID().toString()
     ) : AppRoute() {
         override val routeKey: String = "album:$albumId:$id"
     }
 
-    data class PromoteMore(
+    class PromoteMore(
         val section: PromoteSection,
+        val state: PromoteMoreRouteState = PromoteMoreRouteState(section),
         val id: String = UUID.randomUUID().toString()
     ) : AppRoute() {
         override val routeKey: String = "promote:${section.id}:$id"
@@ -81,9 +78,10 @@ fun JMReaderApp(
     onUnlockRequest: () -> Unit
 ) {
     val settings by store.settings.collectAsState()
-    val focusManager = LocalFocusManager.current
     var currentTab by remember { mutableStateOf(MainTab.DISCOVER) }
-    val visitedTabs = remember { mutableStateListOf(MainTab.DISCOVER) }
+    val homeState = remember { HomeRouteState() }
+    val libraryState = remember { LibraryRouteState() }
+    val settingsScroll = remember { ScrollPositionHolder() }
     val backStack = remember { mutableStateListOf<AppRoute>(AppRoute.Root) }
     var readerConfig by remember { mutableStateOf<ReaderLaunchConfig?>(null) }
 
@@ -95,7 +93,7 @@ fun JMReaderApp(
             return
         }
         backStack.add(route)
-        while (backStack.size > 12) {
+        while (backStack.size > 16) {
             backStack.removeAt(1)
         }
     }
@@ -109,15 +107,12 @@ fun JMReaderApp(
     fun openSearch(keyword: String? = null, scope: SearchScope = SearchScope.ALL) {
         val trimmed = keyword?.trim().orEmpty()
         if (trimmed.isNotEmpty()) {
-            pushRoute(AppRoute.Search(initialRequest = SearchRequest(keyword = trimmed, scope = scope)))
+            val req = SearchRequest(keyword = trimmed, scope = scope)
+            pushRoute(AppRoute.Search(state = SearchRouteState(initialRequest = req)))
         } else {
             if (backStack.lastOrNull() is AppRoute.Search) return
             pushRoute(AppRoute.Search())
         }
-    }
-
-    LaunchedEffect(topRoute.routeKey) {
-        focusManager.clearFocus(force = true)
     }
 
     BackHandler(enabled = readerConfig != null || backStack.size > 1) {
@@ -141,118 +136,61 @@ fun JMReaderApp(
                 .fillMaxSize()
                 .background(jm.background)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                backStack.forEachIndexed { index, route ->
-                val isTop = index == backStack.lastIndex
-                key(route.routeKey) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .zIndex(index.toFloat())
-                            .background(jm.background)
-                            .alpha(if (isTop) 1f else 0f)
-                            .then(
-                                if (!isTop) {
-                                    Modifier.pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                awaitPointerEvent(PointerEventPass.Initial)
-                                                    .changes
-                                                    .forEach { it.consume() }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                }
+            key(topRoute.routeKey) {
+                when (val route = topRoute) {
+                    is AppRoute.Root -> {
+                        when (currentTab) {
+                            MainTab.LIBRARY -> LibraryScreen(
+                                store = store,
+                                state = libraryState,
+                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                onOpenReader = { cfg -> readerConfig = cfg }
                             )
-                    ) {
-                        when (route) {
-                            is AppRoute.Root -> {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    visitedTabs.forEach { tab ->
-                                        val isCurrentTab = tab == currentTab
-                                        key(tab) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .zIndex(if (isCurrentTab) 1f else 0f)
-                                                    .background(jm.background)
-                                                    .alpha(if (isCurrentTab) 1f else 0f)
-                                                    .then(
-                                                        if (!isCurrentTab) {
-                                                            Modifier.pointerInput(Unit) {
-                                                                awaitPointerEventScope {
-                                                                    while (true) {
-                                                                        awaitPointerEvent(PointerEventPass.Initial)
-                                                                            .changes
-                                                                            .forEach { it.consume() }
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            Modifier
-                                                        }
-                                                    )
-                                            ) {
-                                                when (tab) {
-                                                    MainTab.LIBRARY -> LibraryScreen(
-                                                        store = store,
-                                                        onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
-                                                        onOpenReader = { cfg -> readerConfig = cfg }
-                                                    )
-                                                    MainTab.DISCOVER -> HomeScreen(
-                                                        store = store,
-                                                        onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
-                                                        onOpenPromoteSection = { sec -> pushRoute(AppRoute.PromoteMore(sec)) }
-                                                    )
-                                                    MainTab.SETTINGS -> SettingsScreen(store = store)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            is AppRoute.Search -> {
-                                SearchScreen(
-                                    store = store,
-                                    initialRequest = route.initialRequest,
-                                    onBack = { popRoute() },
-                                    onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
-                                )
-                            }
-                            is AppRoute.AlbumDetail -> {
-                                AlbumDetailScreen(
-                                    albumId = route.albumId,
-                                    store = store,
-                                    onBack = { popRoute() },
-                                    onOpenSearch = { kw, sc -> openSearch(kw, sc) },
-                                    onOpenReader = { cfg -> readerConfig = cfg }
-                                )
-                            }
-                            is AppRoute.PromoteMore -> {
-                                PromoteSectionScreen(
-                                    section = route.section,
-                                    store = store,
-                                    onBack = { popRoute() },
-                                    onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
-                                )
-                            }
+                            MainTab.DISCOVER -> HomeScreen(
+                                store = store,
+                                state = homeState,
+                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                onOpenPromoteSection = { sec -> pushRoute(AppRoute.PromoteMore(sec)) }
+                            )
+                            MainTab.SETTINGS -> SettingsScreen(
+                                store = store,
+                                scrollHolder = settingsScroll
+                            )
                         }
                     }
+                    is AppRoute.Search -> {
+                        SearchScreen(
+                            store = store,
+                            state = route.state,
+                            onBack = { popRoute() },
+                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
+                        )
+                    }
+                    is AppRoute.AlbumDetail -> {
+                        AlbumDetailScreen(
+                            albumId = route.albumId,
+                            store = store,
+                            state = route.state,
+                            onBack = { popRoute() },
+                            onOpenSearch = { kw, sc -> openSearch(kw, sc) },
+                            onOpenReader = { cfg -> readerConfig = cfg }
+                        )
+                    }
+                    is AppRoute.PromoteMore -> {
+                        PromoteSectionScreen(
+                            state = route.state,
+                            store = store,
+                            onBack = { popRoute() },
+                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
+                        )
+                    }
                 }
-            }
             }
 
             if (topRoute is AppRoute.Root && readerConfig == null) {
                 FloatingBottomDock(
                     currentTab = currentTab,
-                    onSelectTab = { tab ->
-                        if (!visitedTabs.contains(tab)) {
-                            visitedTabs.add(tab)
-                        }
-                        currentTab = tab
-                    },
+                    onSelectTab = { currentTab = it },
                     onOpenSearch = { openSearch() },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )

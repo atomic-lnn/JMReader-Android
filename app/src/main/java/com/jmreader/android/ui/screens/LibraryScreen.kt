@@ -70,8 +70,11 @@ import com.jmreader.android.core.DownloadedAlbum
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.OfflineExportHelper
 import com.jmreader.android.core.ReaderLaunchConfig
+import com.jmreader.android.ui.LibraryRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.CoverImageView
+import com.jmreader.android.ui.rememberRestorableLazyGridState
+import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
 import com.jmreader.android.ui.theme.formatBytes
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LibraryScreen(
     store: LocalStore,
+    state: LibraryRouteState,
     onOpenAlbum: (String) -> Unit,
     onOpenReader: (ReaderLaunchConfig) -> Unit
 ) {
@@ -93,27 +97,25 @@ fun LibraryScreen(
     val downloads by store.downloadedAlbums.collectAsState()
     val activeDownloads by store.activeDownloads.collectAsState()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=收藏, 1=历史, 2=离线
-    var filterQuery by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
 
-    val favGridState = rememberLazyGridState()
-    val histListState = rememberLazyListState()
-    val dlListState = rememberLazyListState()
+    val favGridState = rememberRestorableLazyGridState(state.favScroll)
+    val histListState = rememberRestorableLazyListState(state.histScroll)
+    val dlListState = rememberRestorableLazyListState(state.dlScroll)
 
-    val filteredFavs = remember(favorites, filterQuery) {
-        if (filterQuery.isBlank()) favorites else favorites.filter {
-            ChineseTextHelper.matches("${it.title} ${it.authors.joinToString(" ")} ${it.id}", filterQuery)
+    val filteredFavs = remember(favorites, state.filterQuery) {
+        if (state.filterQuery.isBlank()) favorites else favorites.filter {
+            ChineseTextHelper.matches("${it.title} ${it.authors.joinToString(" ")} ${it.id}", state.filterQuery)
         }
     }
-    val filteredHist = remember(history, filterQuery) {
-        if (filterQuery.isBlank()) history else history.filter {
-            ChineseTextHelper.matches("${it.title} ${it.chapterTitle} ${it.id}", filterQuery)
+    val filteredHist = remember(history, state.filterQuery) {
+        if (state.filterQuery.isBlank()) history else history.filter {
+            ChineseTextHelper.matches("${it.title} ${it.chapterTitle} ${it.id}", state.filterQuery)
         }
     }
-    val filteredDownloads = remember(downloads, filterQuery) {
-        if (filterQuery.isBlank()) downloads else downloads.filter {
-            ChineseTextHelper.matches("${it.title} ${it.id}", filterQuery)
+    val filteredDownloads = remember(downloads, state.filterQuery) {
+        if (state.filterQuery.isBlank()) downloads else downloads.filter {
+            ChineseTextHelper.matches("${it.title} ${it.id}", state.filterQuery)
         }
     }
 
@@ -147,7 +149,7 @@ fun LibraryScreen(
                 color = jm.text,
                 modifier = Modifier.weight(1f)
             )
-            if (subTab == 1 && history.isNotEmpty()) {
+            if (state.subTab == 1 && history.isNotEmpty()) {
                 TextButton(onClick = { store.clearHistory() }) {
                     Text("清空历史", fontSize = 12.5.sp, color = jm.textDim)
                 }
@@ -169,25 +171,25 @@ fun LibraryScreen(
                 Icon(Icons.Rounded.Search, contentDescription = null, tint = jm.textDim, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
-                    value = filterQuery,
-                    onValueChange = { filterQuery = it },
+                    value = state.filterQuery,
+                    onValueChange = { state.filterQuery = it },
                     singleLine = true,
                     textStyle = TextStyle(color = jm.text, fontSize = 13.5.sp),
                     cursorBrush = SolidColor(jm.accent),
                     decorationBox = { inner ->
-                        if (filterQuery.isEmpty()) Text("筛选书架、历史或离线作品", color = jm.textDim, fontSize = 13.5.sp)
+                        if (state.filterQuery.isEmpty()) Text("筛选书架、历史或离线作品", color = jm.textDim, fontSize = 13.5.sp)
                         inner()
                     },
                     modifier = Modifier.weight(1f)
                 )
-                if (filterQuery.isNotEmpty()) {
+                if (state.filterQuery.isNotEmpty()) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "清除",
                         tint = jm.textDim,
                         modifier = Modifier
                             .size(16.dp)
-                            .clickable { filterQuery = "" }
+                            .clickable { state.filterQuery = "" }
                     )
                 }
             }
@@ -209,13 +211,13 @@ fun LibraryScreen(
                     "历史 (${history.size})",
                     "离线 (${downloads.size})"
                 ).forEachIndexed { idx, label ->
-                    val selected = idx == subTab
+                    val selected = idx == state.subTab
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(CircleShape)
                             .background(if (selected) jm.accent else Color.Transparent)
-                            .clickable { subTab = idx }
+                            .clickable { state.subTab = idx }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -232,7 +234,7 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        when (subTab) {
+        when (state.subTab) {
             0 -> {
                 if (filteredFavs.isEmpty()) {
                     EmptyLibraryView("暂无收藏作品")
