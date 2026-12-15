@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -178,6 +179,10 @@ fun ReaderScreen(
     var showBars by remember { mutableStateOf(true) }
     var showDisplayPanel by remember { mutableStateOf(false) }
     var showChapterSheet by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showDisplayPanel) {
+        showDisplayPanel = false
+    }
     var drawerTab by remember { mutableIntStateOf(0) }
     var dismissedSliceHint by remember { mutableStateOf(false) }
     var doublePageZoomed by remember { mutableStateOf(false) }

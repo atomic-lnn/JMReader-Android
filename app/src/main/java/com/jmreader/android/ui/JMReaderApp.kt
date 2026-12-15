@@ -98,10 +98,10 @@ fun JMReaderApp(
         }
     }
 
-    fun popRoute() {
-        if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
-        }
+    fun popRoute(expectedRouteKey: String? = null) {
+        if (backStack.size <= 1) return
+        if (expectedRouteKey != null && backStack.lastOrNull()?.routeKey != expectedRouteKey) return
+        backStack.removeAt(backStack.lastIndex)
     }
 
     fun openSearch(keyword: String? = null, scope: SearchScope = SearchScope.ALL) {
@@ -162,7 +162,7 @@ fun JMReaderApp(
                         SearchScreen(
                             store = store,
                             state = route.state,
-                            onBack = { popRoute() },
+                            onBack = { popRoute(route.routeKey) },
                             onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
                         )
                     }
@@ -171,7 +171,7 @@ fun JMReaderApp(
                             albumId = route.albumId,
                             store = store,
                             state = route.state,
-                            onBack = { popRoute() },
+                            onBack = { popRoute(route.routeKey) },
                             onOpenSearch = { kw, sc -> openSearch(kw, sc) },
                             onOpenReader = { cfg -> readerConfig = cfg }
                         )
@@ -180,7 +180,7 @@ fun JMReaderApp(
                         PromoteSectionScreen(
                             state = route.state,
                             store = store,
-                            onBack = { popRoute() },
+                            onBack = { popRoute(route.routeKey) },
                             onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
                         )
                     }

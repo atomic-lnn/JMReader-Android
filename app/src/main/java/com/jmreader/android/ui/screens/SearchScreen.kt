@@ -1,5 +1,6 @@
 package com.jmreader.android.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -204,6 +205,27 @@ fun SearchScreen(
         if (shouldLoadMore) triggerSearch(reset = false)
     }
 
+    fun handleBack() {
+        focusManager.clearFocus()
+        if (state.initialRequest == null && state.hasSearched) {
+            searchJob?.cancel()
+            searchGen++
+            isSearching = false
+            state.errorMsg = null
+            state.hasSearched = false
+            state.results = emptyList()
+            state.activeCategory = null
+            state.effectiveScope = null
+            state.scroll.reset()
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = state.initialRequest == null && state.hasSearched) {
+        handleBack()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -217,7 +239,7 @@ fun SearchScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { focusManager.clearFocus(); onBack() }) {
+            IconButton(onClick = { handleBack() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = jm.text)
             }
             Surface(
