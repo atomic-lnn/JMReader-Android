@@ -98,6 +98,8 @@ enum class SearchOrder(val rawValue: String, val title: String) {
     WEEK("mv_w", "本周热门"),
     MONTH("mv_m", "本月热门"),
     PICTURES("mp", "最多图片"),
+    RATING("tr", "评分最高"),
+    COMMENTS("md", "最多评论"),
     FAVORITE_FIRST("fav", "本地收藏优先");
 
     val serverOrder: String
@@ -107,8 +109,20 @@ enum class SearchOrder(val rawValue: String, val title: String) {
 enum class SearchScope(val rawValue: String, val title: String) {
     ALL("0", "综合"),
     AUTHOR("2", "作者"),
-    TAG("3", "标签")
+    TAG("3", "标签"),
+    WORK("1", "作品"),
+    ACTOR("4", "人物")
 }
+
+enum class TagFilterMode(val rawValue: String, val title: String) {
+    AND("and", "同时具备"),
+    OR("or", "任一即可")
+}
+
+data class TagBlock(
+    val title: String,
+    val tags: List<String>
+)
 
 enum class SearchTimeRange(val rawValue: String, val title: String) {
     ALL("a", "全部时间"),
@@ -185,7 +199,10 @@ data class SearchResponse(
     val page: Int,
     val keyword: String,
     val order: SearchOrder,
-    val effectiveScope: SearchScope? = null
+    val effectiveScope: SearchScope? = null,
+    val hasMore: Boolean = false,
+    val notice: String? = null,
+    val isApproximate: Boolean = false
 )
 
 data class ChapterItem(

@@ -21,6 +21,8 @@ import com.jmreader.android.core.SearchOrder
 import com.jmreader.android.core.SearchRequest
 import com.jmreader.android.core.SearchScope
 import com.jmreader.android.core.SearchTimeRange
+import com.jmreader.android.core.TagBlock
+import com.jmreader.android.core.TagFilterMode
 
 class ScrollPositionHolder(
     var index: Int = 0,
@@ -142,6 +144,9 @@ class PromoteMoreRouteState(val section: PromoteSection) {
 
 class SearchRouteState(val initialRequest: SearchRequest? = null) {
     val scroll = ScrollPositionHolder()
+    val tagScroll = ScrollPositionHolder()
+
+    var isMultiTagMode by mutableStateOf(false)
     var query by mutableStateOf(initialRequest?.keyword ?: "")
     var searchScope by mutableStateOf(initialRequest?.scope ?: SearchScope.ALL)
     var effectiveScope by mutableStateOf<SearchScope?>(null)
@@ -150,12 +155,32 @@ class SearchRouteState(val initialRequest: SearchRequest? = null) {
     var activeCategory by mutableStateOf<JMComicCategory?>(null)
 
     var hotTags by mutableStateOf<List<String>>(emptyList())
+    var tagBlocks by mutableStateOf<List<TagBlock>>(emptyList())
+    var expandedTagBlocks by mutableStateOf(setOf("热门标签"))
+
     var results by mutableStateOf<List<AlbumSummary>>(emptyList())
     var page by mutableIntStateOf(1)
+    var total by mutableIntStateOf(0)
     var canLoadMore by mutableStateOf(false)
+    var searchNotice by mutableStateOf<String?>(null)
     var errorMsg by mutableStateOf<String?>(null)
     var hasSearched by mutableStateOf(initialRequest != null)
     var initialSearchTriggered by mutableStateOf(false)
+
+    // 多标签组合筛选状态（AND 交集 / OR 并集）
+    var selectedTags by mutableStateOf<List<String>>(emptyList())
+    var customTagInput by mutableStateOf("")
+    var tagFilterMode by mutableStateOf(TagFilterMode.AND)
+    var tagOrder by mutableStateOf(SearchOrder.LATEST)
+    var tagTimeRange by mutableStateOf(SearchTimeRange.ALL)
+    var tagResults by mutableStateOf<List<AlbumSummary>>(emptyList())
+    var tagPage by mutableIntStateOf(1)
+    var tagTotal by mutableIntStateOf(0)
+    var tagCanLoadMore by mutableStateOf(false)
+    var tagIsApproximate by mutableStateOf(false)
+    var tagHasSearched by mutableStateOf(false)
+    var tagPickerExpanded by mutableStateOf(true)
+    var tagErrorMsg by mutableStateOf<String?>(null)
 }
 
 class AlbumDetailRouteState(val albumId: String) {

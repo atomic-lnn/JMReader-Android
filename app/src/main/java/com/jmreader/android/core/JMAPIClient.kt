@@ -97,6 +97,9 @@ class JMAPIClient(
     private var promoteCache: CacheBox<List<PromoteSection>>? = null
     private val rankingCache = mutableMapOf<String, CacheBox<RankingResponse>>()
     private var hotTagsCache: CacheBox<List<String>>? = null
+    private var tagBlocksCache: CacheBox<List<TagBlock>>? = null
+    private val searchCache = mutableMapOf<String, CacheBox<SearchResponse>>()
+    private val tagSearchCache = mutableMapOf<String, CacheBox<List<AlbumSummary>>>()
 
     private val inFlightCovers = mutableMapOf<String, Deferred<ByteArray>>()
     private val inFlightPages = mutableMapOf<String, Deferred<ByteArray>>()
@@ -118,6 +121,9 @@ class JMAPIClient(
             promoteCache = null
             rankingCache.clear()
             hotTagsCache = null
+            tagBlocksCache = null
+            searchCache.clear()
+            tagSearchCache.clear()
         }
         if (newSettings.imageDomains != settings.imageDomains) {
             preferredImageDomain = null
@@ -538,6 +544,76 @@ class JMAPIClient(
         return tags
     }
 
+    /** 官方分组标签表（GET /categories -> blocks），用于搜索首页标签分类与多标签筛选 */
+    suspend fun tagBlocks(forceRefresh: Boolean = false): List<TagBlock> {
+        if (!forceRefresh) {
+            lock.withLock {
+                tagBlocksCache?.takeIf { it.isValid }?.let { return it.value }
+            }
+        }
+        val data = try {
+            requestJson(path = "/categories")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val arr = data.optJSONArray("blocks") ?: return emptyList()
+        val blocks = mutableListOf<TagBlock>()
+        val seenTitles = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            val title = asString(row.opt("title")).trim()
+            val tags = asStringArray(row.opt("content"))
+            if (title.isNotEmpty() && tags.isNotEmpty() && seenTitles.add(title)) {
+                blocks.add(TagBlock(title, tags))
+            }
+        }
+        if (blocks.isNotEmpty()) {
+            lock.withLock {
+                tagBlocksCache = CacheBox(blocks, System.currentTimeMillis() + 3_600_000L)
+            }
+        }
+        return blocks
+    }
+
+    private fun extractDirectJMId(raw: String): String? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        val stripped = if (s.startsWith("jm", ignoreCase = true)) {
+            s.substring(2).trim()
+        } else {
+            s
+        }
+        return if (stripped.length in 4..9 && stripped.all { it.isDigit() }) stripped else null
+    }
+
+    private fun applyFavorites(
+        items: List<AlbumSummary>,
+        localFavoriteIds: Set<String>,
+        order: SearchOrder
+    ): List<AlbumSummary> {
+        val updated = items.map { item ->
+            if (localFavoriteIds.contains(item.id)) item.copy(isFavorite = true) else item
+        }
+        return if (order == SearchOrder.FAVORITE_FIRST) {
+            updated.filter { it.isFavorite } + updated.filter { !it.isFavorite }
+        } else {
+            updated
+        }
+    }
+
+    private suspend fun storeSearchCache(key: String, response: SearchResponse) {
+        lock.withLock {
+            if (searchCache.size >= 64) {
+                val now = System.currentTimeMillis()
+                searchCache.entries.removeAll { it.value.expiresAtMs <= now }
+                if (searchCache.size >= 64) searchCache.clear()
+            }
+            searchCache[key] = CacheBox(response, System.currentTimeMillis() + 300_000L)
+        }
+    }
+
     suspend fun search(
         keyword: String,
         page: Int = 1,
@@ -550,7 +626,55 @@ class JMAPIClient(
         if (trimmed.isEmpty()) {
             return SearchResponse(emptyList(), 0, 1, "", order)
         }
-        val response = searchWithScope(trimmed, page, order, scope, timeRange, localFavoriteIds)
+
+        val cacheKey = "$trimmed|$page|${order.serverOrder}|${scope.rawValue}|${timeRange.rawValue}"
+        lock.withLock { searchCache[cacheKey]?.takeIf { it.isValid }?.value }?.let { cached ->
+            return cached.copy(
+                items = applyFavorites(cached.items, localFavoriteIds, order),
+                order = order
+            )
+        }
+
+        // 综合模式下输入纯数字车号或 JM+数字：先尝试精确定位，未命中再回退关键词搜索
+        var lookupNotice: String? = null
+        if (scope == SearchScope.ALL && page == 1) {
+            val directId = extractDirectJMId(trimmed)
+            if (directId != null) {
+                try {
+                    val detail = album(directId)
+                    val summary = AlbumSummary(
+                        id = detail.id,
+                        title = detail.title,
+                        author = detail.authors.firstOrNull() ?: "",
+                        isFavorite = localFavoriteIds.contains(detail.id)
+                    )
+                    val exact = SearchResponse(
+                        items = listOf(summary),
+                        total = 1,
+                        page = 1,
+                        keyword = trimmed,
+                        order = order,
+                        effectiveScope = SearchScope.ALL,
+                        hasMore = false,
+                        notice = "已通过车号 JM${detail.id} 精确定位"
+                    )
+                    storeSearchCache(cacheKey, exact)
+                    return exact
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: JMAPIException) {
+                    lookupNotice = if (e.message?.contains("找不到") == true) {
+                        "未找到车号 JM$directId（可能车号有误或仅登录可见），以下为关键词搜索结果"
+                    } else {
+                        "车号 JM$directId 精确定位失败，已自动回退关键词搜索"
+                    }
+                } catch (_: Exception) {
+                    lookupNotice = "车号 JM$directId 精确定位失败，已自动回退关键词搜索"
+                }
+            }
+        }
+
+        var response = searchWithScope(trimmed, page, order, scope, timeRange, localFavoriteIds)
         if (response.items.isEmpty() && page == 1 && scope == SearchScope.AUTHOR) {
             val fallback = try {
                 searchWithScope(trimmed, page, order, SearchScope.ALL, timeRange, localFavoriteIds)
@@ -560,10 +684,130 @@ class JMAPIClient(
                 null
             }
             if (fallback != null && fallback.items.isNotEmpty()) {
-                return fallback.copy(effectiveScope = SearchScope.ALL)
+                response = fallback.copy(effectiveScope = SearchScope.ALL)
             }
         }
+        if (lookupNotice != null) {
+            response = response.copy(notice = lookupNotice)
+        }
+        if (response.items.isNotEmpty()) {
+            storeSearchCache(cacheKey, response)
+        }
         return response
+    }
+
+    /** 多标签组合筛选（借鉴 NoAD-Smiple-JMReader：单标签直走原生 main_tag=3；多标签各取前 3 页在本地做交集/并集） */
+    suspend fun tagSearch(
+        tags: List<String>,
+        mode: TagFilterMode = TagFilterMode.AND,
+        order: SearchOrder = SearchOrder.LATEST,
+        timeRange: SearchTimeRange = SearchTimeRange.ALL,
+        page: Int = 1,
+        pageSize: Int = 80,
+        localFavoriteIds: Set<String> = emptySet()
+    ): SearchResponse {
+        val cleaned = LinkedHashSet<String>()
+        for (raw in tags) {
+            val t = raw.trim()
+            if (t.isNotEmpty()) {
+                cleaned.add(t)
+                if (cleaned.size >= 5) break
+            }
+        }
+        val tagList = cleaned.toList()
+        if (tagList.isEmpty()) {
+            return SearchResponse(emptyList(), 0, 1, "", order, effectiveScope = SearchScope.TAG)
+        }
+        if (tagList.size == 1) {
+            return search(
+                keyword = tagList[0],
+                page = page,
+                order = order,
+                scope = SearchScope.TAG,
+                timeRange = timeRange,
+                localFavoriteIds = localFavoriteIds
+            )
+        }
+
+        val maxPagesPerTag = 3
+        val cacheKey = "${tagList.joinToString(",")}|${mode.rawValue}|${order.serverOrder}|${timeRange.rawValue}"
+        val combined: List<AlbumSummary> = lock.withLock {
+            tagSearchCache[cacheKey]?.takeIf { it.isValid }?.value
+        } ?: run {
+            val target = (page + 1) * pageSize
+            val seen = LinkedHashMap<String, AlbumSummary>()
+            val ranks = tagList.associateWith { mutableMapOf<String, Int>() }
+            val exhausted = tagList.associateWith { false }.toMutableMap()
+            val counts = tagList.associateWith { 0 }.toMutableMap()
+
+            for (pageNo in 1..maxPagesPerTag) {
+                var progressed = false
+                for (tag in tagList) {
+                    if (exhausted[tag] == true) continue
+                    val resp = searchWithScope(
+                        trimmed = tag,
+                        page = pageNo,
+                        order = order,
+                        scope = SearchScope.TAG,
+                        timeRange = timeRange,
+                        localFavoriteIds = localFavoriteIds
+                    )
+                    val batch = resp.items
+                    if (batch.size < pageSize) exhausted[tag] = true
+                    if (batch.isEmpty()) continue
+                    progressed = true
+                    val base = counts[tag] ?: 0
+                    counts[tag] = base + batch.size
+                    val tagRank = ranks[tag]!!
+                    batch.forEachIndexed { offset, item ->
+                        tagRank.putIfAbsent(item.id, base + offset)
+                        seen.putIfAbsent(item.id, item)
+                    }
+                }
+                if (!progressed) break
+                val matched = combinedTagIds(seen, ranks, tagList, mode)
+                if (matched.size >= target || exhausted.values.all { it }) break
+            }
+
+            val keepIds = combinedTagIds(seen, ranks, tagList, mode).sortedBy { aid ->
+                tagList.mapNotNull { ranks[it]?.get(aid) }.minOrNull() ?: Int.MAX_VALUE
+            }
+            val resultList = keepIds.mapNotNull { seen[it] }
+            lock.withLock {
+                if (tagSearchCache.size >= 32) {
+                    val now = System.currentTimeMillis()
+                    tagSearchCache.entries.removeAll { it.value.expiresAtMs <= now }
+                    if (tagSearchCache.size >= 32) tagSearchCache.clear()
+                }
+                tagSearchCache[cacheKey] = CacheBox(resultList, System.currentTimeMillis() + 3_600_000L)
+            }
+            resultList
+        }
+
+        val ordered = applyFavorites(combined, localFavoriteIds, order)
+        val start = ((page - 1) * pageSize).coerceAtLeast(0)
+        val end = (start + pageSize).coerceAtMost(ordered.size)
+        val slice = if (start < end) ordered.subList(start, end) else emptyList()
+        return SearchResponse(
+            items = slice,
+            total = ordered.size,
+            page = page,
+            keyword = tagList.joinToString(" + "),
+            order = order,
+            effectiveScope = SearchScope.TAG,
+            hasMore = end < ordered.size,
+            isApproximate = true
+        )
+    }
+
+    private fun combinedTagIds(
+        seen: Map<String, AlbumSummary>,
+        ranks: Map<String, Map<String, Int>>,
+        tags: List<String>,
+        mode: TagFilterMode
+    ): List<String> = when (mode) {
+        TagFilterMode.AND -> seen.keys.filter { aid -> tags.all { ranks[it]?.containsKey(aid) == true } }
+        TagFilterMode.OR -> seen.keys.toList()
     }
 
     private suspend fun searchWithScope(
@@ -619,7 +863,15 @@ class JMAPIClient(
             merged
         }
         val maxTotal = results.maxOfOrNull { it.second.total } ?: finalItems.size
-        return SearchResponse(finalItems, maxOf(maxTotal, finalItems.size), page, trimmed, order)
+        val anyHasMore = results.any { it.second.hasMore }
+        return SearchResponse(
+            items = finalItems,
+            total = maxOf(maxTotal, finalItems.size),
+            page = page,
+            keyword = trimmed,
+            order = order,
+            hasMore = anyHasMore || finalItems.size >= 80
+        )
     }
 
     private suspend fun searchSingleVariant(
@@ -650,7 +902,15 @@ class JMAPIClient(
                 author = detail.authors.firstOrNull() ?: "",
                 isFavorite = localFavoriteIds.contains(detail.id)
             )
-            return SearchResponse(listOf(summary), 1, 1, keyword, order)
+            return SearchResponse(
+                items = listOf(summary),
+                total = 1,
+                page = 1,
+                keyword = keyword,
+                order = order,
+                hasMore = false,
+                notice = "已通过车号 JM${detail.id} 精确定位"
+            )
         }
 
         var items = parseSummaryList(data.opt("content"), localFavoriteIds)
@@ -658,7 +918,8 @@ class JMAPIClient(
             items = items.filter { it.isFavorite } + items.filter { !it.isFavorite }
         }
         val total = asInt(data.opt("total"), items.size)
-        return SearchResponse(items, total, page, keyword, order)
+        val hasMore = items.size >= 80 || page * 80 < total
+        return SearchResponse(items, total, page, keyword, order, hasMore = hasMore)
     }
 
     suspend fun album(
