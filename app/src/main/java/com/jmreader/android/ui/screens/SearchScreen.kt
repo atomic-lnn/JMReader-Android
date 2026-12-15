@@ -126,9 +126,6 @@ fun SearchScreen(
 
         searchJob = scope.launch {
             try {
-                if (reset) {
-                    gridState.scrollToItem(0)
-                }
                 if (trimmed.isNotEmpty()) {
                     val resp = store.api.search(
                         keyword = trimmed,

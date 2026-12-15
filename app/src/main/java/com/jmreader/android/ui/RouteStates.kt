@@ -26,21 +26,26 @@ class ScrollPositionHolder(
     var index: Int = 0,
     var offset: Int = 0
 ) {
+    var version by mutableIntStateOf(0)
+        private set
+
     fun reset() {
         index = 0
         offset = 0
+        version++
     }
 }
 
 @Composable
 fun rememberRestorableLazyListState(holder: ScrollPositionHolder): LazyListState {
-    val state = remember(holder) {
+    val capturedVersion = holder.version
+    val state = remember(holder, capturedVersion) {
         LazyListState(
             firstVisibleItemIndex = holder.index,
             firstVisibleItemScrollOffset = holder.offset
         )
     }
-    LaunchedEffect(state, holder) {
+    LaunchedEffect(state, holder, capturedVersion) {
         snapshotFlow {
             Triple(
                 state.layoutInfo.totalItemsCount,
@@ -48,15 +53,15 @@ fun rememberRestorableLazyListState(holder: ScrollPositionHolder): LazyListState
                 state.firstVisibleItemScrollOffset
             )
         }.collect { (total, idx, off) ->
-            if (total > 0) {
+            if (total > 0 && holder.version == capturedVersion) {
                 holder.index = idx
                 holder.offset = off
             }
         }
     }
-    DisposableEffect(state, holder) {
+    DisposableEffect(state, holder, capturedVersion) {
         onDispose {
-            if (state.layoutInfo.totalItemsCount > 0) {
+            if (state.layoutInfo.totalItemsCount > 0 && holder.version == capturedVersion) {
                 holder.index = state.firstVisibleItemIndex
                 holder.offset = state.firstVisibleItemScrollOffset
             }
@@ -67,13 +72,14 @@ fun rememberRestorableLazyListState(holder: ScrollPositionHolder): LazyListState
 
 @Composable
 fun rememberRestorableLazyGridState(holder: ScrollPositionHolder): LazyGridState {
-    val state = remember(holder) {
+    val capturedVersion = holder.version
+    val state = remember(holder, capturedVersion) {
         LazyGridState(
             firstVisibleItemIndex = holder.index,
             firstVisibleItemScrollOffset = holder.offset
         )
     }
-    LaunchedEffect(state, holder) {
+    LaunchedEffect(state, holder, capturedVersion) {
         snapshotFlow {
             Triple(
                 state.layoutInfo.totalItemsCount,
@@ -81,15 +87,15 @@ fun rememberRestorableLazyGridState(holder: ScrollPositionHolder): LazyGridState
                 state.firstVisibleItemScrollOffset
             )
         }.collect { (total, idx, off) ->
-            if (total > 0) {
+            if (total > 0 && holder.version == capturedVersion) {
                 holder.index = idx
                 holder.offset = off
             }
         }
     }
-    DisposableEffect(state, holder) {
+    DisposableEffect(state, holder, capturedVersion) {
         onDispose {
-            if (state.layoutInfo.totalItemsCount > 0) {
+            if (state.layoutInfo.totalItemsCount > 0 && holder.version == capturedVersion) {
                 holder.index = state.firstVisibleItemIndex
                 holder.offset = state.firstVisibleItemScrollOffset
             }

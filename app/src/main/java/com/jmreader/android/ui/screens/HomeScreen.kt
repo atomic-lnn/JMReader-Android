@@ -435,7 +435,6 @@ fun HomeScreen(
                                         state.rankingItems = emptyList()
                                         state.rankingScroll.reset()
                                         scope.launch {
-                                            rankingGridState.scrollToItem(0)
                                             loadRanking(reset = true)
                                         }
                                     }
@@ -462,7 +461,6 @@ fun HomeScreen(
                                         state.rankingItems = emptyList()
                                         state.rankingScroll.reset()
                                         scope.launch {
-                                            rankingGridState.scrollToItem(0)
                                             loadRanking(reset = true)
                                         }
                                     }
