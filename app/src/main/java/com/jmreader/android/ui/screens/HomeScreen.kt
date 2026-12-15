@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +69,7 @@ import com.jmreader.android.core.RankingKind
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.DirectCodeDialog
 import com.jmreader.android.ui.theme.LocalJMColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,6 +86,10 @@ fun HomeScreen(
 
     var activeTab by remember { mutableStateOf(DiscoverSectionTab.PROMOTE) }
     var showDirectDialog by remember { mutableStateOf(false) }
+
+    val promoteListState = rememberLazyListState()
+    val latestGridState = rememberLazyGridState()
+    val rankingGridState = rememberLazyGridState()
 
     // 推荐专题
     var promoteSections by remember { mutableStateOf<List<PromoteSection>>(emptyList()) }
@@ -113,6 +119,8 @@ fun HomeScreen(
         promoteError = null
         try {
             promoteSections = store.api.promoteSections(forceRefresh)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             promoteError = e.message ?: "加载失败"
         } finally {
@@ -137,6 +145,8 @@ fun HomeScreen(
                 latestPage = target
             }
             latestCanLoadMore = fetched.size >= 20
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (latestItems.isEmpty()) latestError = e.message ?: "加载失败"
         } finally {
@@ -162,6 +172,8 @@ fun HomeScreen(
                 rankingPage = target
             }
             rankingCanLoadMore = resp.items.size >= 20
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (rankingItems.isEmpty()) rankingError = e.message ?: "加载失败"
         } finally {
@@ -284,6 +296,7 @@ fun HomeScreen(
                         }
                         else -> {
                             LazyColumn(
+                                state = promoteListState,
                                 contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp)
                             ) {
@@ -344,10 +357,9 @@ fun HomeScreen(
             }
 
             DiscoverSectionTab.LATEST -> {
-                val gridState = rememberLazyGridState()
                 val shouldLoadMore by remember {
                     derivedStateOf {
-                        val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        val lastVisible = latestGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                         latestItems.isNotEmpty() && latestCanLoadMore && !latestLoading && lastVisible >= latestItems.size - 6
                     }
                 }
@@ -367,7 +379,7 @@ fun HomeScreen(
                         }
                         else -> {
                             LazyVerticalGrid(
-                                state = gridState,
+                                state = latestGridState,
                                 columns = GridCells.Fixed(3),
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -400,10 +412,9 @@ fun HomeScreen(
             }
 
             DiscoverSectionTab.RANKING -> {
-                val gridState = rememberLazyGridState()
                 val shouldLoadMore by remember {
                     derivedStateOf {
-                        val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        val lastVisible = rankingGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                         rankingItems.isNotEmpty() && rankingCanLoadMore && !rankingLoading && lastVisible >= rankingItems.size - 6
                     }
                 }
@@ -428,7 +439,10 @@ fun HomeScreen(
                                     if (kind != selectedRanking) {
                                         selectedRanking = kind
                                         rankingItems = emptyList()
-                                        scope.launch { loadRanking(reset = true) }
+                                        scope.launch {
+                                            rankingGridState.scrollToItem(0)
+                                            loadRanking(reset = true)
+                                        }
                                     }
                                 }
                             )
@@ -451,7 +465,10 @@ fun HomeScreen(
                                     if (cat != selectedCategory) {
                                         selectedCategory = cat
                                         rankingItems = emptyList()
-                                        scope.launch { loadRanking(reset = true) }
+                                        scope.launch {
+                                            rankingGridState.scrollToItem(0)
+                                            loadRanking(reset = true)
+                                        }
                                     }
                                 }
                             )
@@ -479,7 +496,7 @@ fun HomeScreen(
                             }
                             else -> {
                                 LazyVerticalGrid(
-                                    state = gridState,
+                                    state = rankingGridState,
                                     columns = GridCells.Fixed(3),
                                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -546,6 +563,8 @@ fun PromoteSectionScreen(
             }
             page = nextPage
             canLoadMore = fetched.size >= 16
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             canLoadMore = false
         } finally {

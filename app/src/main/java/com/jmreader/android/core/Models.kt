@@ -184,7 +184,8 @@ data class SearchResponse(
     val total: Int,
     val page: Int,
     val keyword: String,
-    val order: SearchOrder
+    val order: SearchOrder,
+    val effectiveScope: SearchScope? = null
 )
 
 data class ChapterItem(

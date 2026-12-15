@@ -2,6 +2,7 @@ package com.jmreader.android.core
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -215,6 +216,8 @@ class JMAPIClient(
                     }
                     return parsed
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -240,6 +243,8 @@ class JMAPIClient(
                     val res = probeClient.newCall(req).awaitBytes()
                     val ms = (System.currentTimeMillis() - start).toInt()
                     DomainProbeResult(domain, isImage = false, latencyMs = if (res.isSuccessful) ms else null, reachable = res.isSuccessful)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     DomainProbeResult(domain, isImage = false, latencyMs = null, reachable = false)
                 }
@@ -274,6 +279,8 @@ class JMAPIClient(
                     val ms = (System.currentTimeMillis() - start).toInt()
                     val ok = res.isSuccessful && res.body.size > 1024
                     DomainProbeResult(domain, isImage = true, latencyMs = if (ok) ms else null, reachable = ok)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     DomainProbeResult(domain, isImage = true, latencyMs = null, reachable = false)
                 }
@@ -339,6 +346,8 @@ class JMAPIClient(
                 } else {
                     JSONObject(plainText)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
@@ -368,6 +377,8 @@ class JMAPIClient(
                 if (!res.isSuccessful) throw JMAPIException("HTTP ${res.code}")
                 preferredAPIDomain = domain
                 return String(res.body, Charsets.UTF_8)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
@@ -539,6 +550,30 @@ class JMAPIClient(
         if (trimmed.isEmpty()) {
             return SearchResponse(emptyList(), 0, 1, "", order)
         }
+        val response = searchWithScope(trimmed, page, order, scope, timeRange, localFavoriteIds)
+        if (response.items.isEmpty() && page == 1 && scope == SearchScope.AUTHOR) {
+            val fallback = try {
+                searchWithScope(trimmed, page, order, SearchScope.ALL, timeRange, localFavoriteIds)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (fallback != null && fallback.items.isNotEmpty()) {
+                return fallback.copy(effectiveScope = SearchScope.ALL)
+            }
+        }
+        return response
+    }
+
+    private suspend fun searchWithScope(
+        trimmed: String,
+        page: Int,
+        order: SearchOrder,
+        scope: SearchScope,
+        timeRange: SearchTimeRange,
+        localFavoriteIds: Set<String>
+    ): SearchResponse {
         val serverOrder = order.serverOrder
         val variants = ChineseTextHelper.searchVariants(trimmed)
         if (variants.size <= 1) {
@@ -548,9 +583,13 @@ class JMAPIClient(
         val results = coroutineScope {
             variants.mapIndexed { idx, variant ->
                 async {
-                    idx to runCatching {
+                    idx to try {
                         searchSingleVariant(variant, page, order, serverOrder, scope, timeRange, localFavoriteIds)
-                    }.getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
             }.awaitAll()
                 .mapNotNull { (idx, r) -> if (r != null) idx to r else null }
@@ -649,7 +688,7 @@ class JMAPIClient(
             throw JMAPIException("找不到本子 $aid，可能不存在或仅登录可见")
         }
 
-        val authors = asStringArray(data.opt("author"))
+        val authors = asAuthorList(data.opt("author"))
         val tags = asStringArray(data.opt("tags"))
         val desc = asString(data.opt("description"))
         val pageCount = asInt(data.opt("total_photos"))
@@ -807,6 +846,8 @@ class JMAPIClient(
                     } else {
                         lastError = JMAPIException("HTTP ${res.code}")
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                 }
@@ -879,6 +920,8 @@ class JMAPIClient(
                 } else {
                     lastError = JMAPIException("HTTP ${res.code}")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
@@ -948,6 +991,23 @@ class JMAPIClient(
             is Number -> value.toInt() != 0
             is String -> value.trim().lowercase() in setOf("1", "true", "yes", "on")
             else -> false
+        }
+    }
+
+    private fun asAuthorList(value: Any?): List<String> {
+        return when (value) {
+            is JSONArray -> buildList {
+                for (i in 0 until value.length()) {
+                    val s = asString(value.opt(i)).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+            is String -> {
+                val trimmed = value.trim()
+                if (trimmed.isEmpty()) emptyList()
+                else trimmed.split(",", "，", "、").map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            else -> emptyList()
         }
     }
 

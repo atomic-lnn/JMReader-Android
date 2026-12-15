@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -68,25 +69,28 @@ import com.jmreader.android.core.SearchScope
 import com.jmreader.android.core.SearchTimeRange
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.theme.LocalJMColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     store: LocalStore,
-    incomingRequest: SearchRequest?,
-    onConsumeRequest: () -> Unit,
+    initialRequest: SearchRequest? = null,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit
 ) {
     val jm = LocalJMColors.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val searches by store.searches.collectAsState()
     val favorites by store.favorites.collectAsState()
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
 
-    var query by remember { mutableStateOf("") }
-    var searchScope by remember { mutableStateOf(SearchScope.ALL) }
+    var query by remember { mutableStateOf(initialRequest?.keyword ?: "") }
+    var searchScope by remember { mutableStateOf(initialRequest?.scope ?: SearchScope.ALL) }
+    var effectiveScope by remember { mutableStateOf<SearchScope?>(null) }
     var searchOrder by remember { mutableStateOf(SearchOrder.LATEST) }
     var timeRange by remember { mutableStateOf(SearchTimeRange.ALL) }
     var activeCategory by remember { mutableStateOf<JMComicCategory?>(null) }
@@ -97,14 +101,28 @@ fun SearchScreen(
     var canLoadMore by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var hasSearched by remember { mutableStateOf(false) }
+    var hasSearched by remember { mutableStateOf(initialRequest != null) }
 
-    suspend fun executeSearch(reset: Boolean) {
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchGen by remember { mutableIntStateOf(0) }
+    val gridState = rememberLazyGridState()
+
+    fun triggerSearch(reset: Boolean) {
         val trimmed = query.trim()
         val cat = activeCategory
         if (trimmed.isEmpty() && cat == null) return
-        if (isSearching) return
+        if (!reset && isSearching) return
 
+        if (reset) {
+            focusManager.clearFocus()
+            searchJob?.cancel()
+            results = emptyList()
+            page = 1
+            canLoadMore = false
+            effectiveScope = null
+        }
+
+        val gen = ++searchGen
         isSearching = true
         errorMsg = null
         hasSearched = true
@@ -113,46 +131,63 @@ fun SearchScreen(
             store.addSearch(trimmed)
         }
 
-        try {
-            if (trimmed.isNotEmpty()) {
-                val resp = store.api.search(
-                    keyword = trimmed,
-                    page = targetPage,
-                    order = searchOrder,
-                    scope = searchScope,
-                    timeRange = timeRange,
-                    localFavoriteIds = favoriteIds
-                )
+        val currentOrder = searchOrder
+        val currentScope = if (reset) searchScope else (effectiveScope ?: searchScope)
+        val currentTimeRange = timeRange
+
+        searchJob = scope.launch {
+            try {
                 if (reset) {
-                    results = resp.items
-                    page = 1
-                } else {
-                    val existing = results.map { it.id }.toSet()
-                    results = results + resp.items.filter { !existing.contains(it.id) }
-                    page = targetPage
+                    gridState.scrollToItem(0)
                 }
-                canLoadMore = resp.items.size >= 20
-            } else if (cat != null) {
-                val resp = store.api.categoryFilter(
-                    category = cat,
-                    order = searchOrder,
-                    page = targetPage,
-                    localFavoriteIds = favoriteIds
-                )
-                if (reset) {
-                    results = resp.items
-                    page = 1
-                } else {
-                    val existing = results.map { it.id }.toSet()
-                    results = results + resp.items.filter { !existing.contains(it.id) }
-                    page = targetPage
+                if (trimmed.isNotEmpty()) {
+                    val resp = store.api.search(
+                        keyword = trimmed,
+                        page = targetPage,
+                        order = currentOrder,
+                        scope = currentScope,
+                        timeRange = currentTimeRange,
+                        localFavoriteIds = favoriteIds
+                    )
+                    if (gen != searchGen) return@launch
+                    if (reset) {
+                        results = resp.items
+                        page = 1
+                        effectiveScope = resp.effectiveScope
+                    } else {
+                        val existing = results.map { it.id }.toSet()
+                        results = results + resp.items.filter { !existing.contains(it.id) }
+                        page = targetPage
+                    }
+                    canLoadMore = resp.items.size >= 20
+                } else if (cat != null) {
+                    val resp = store.api.categoryFilter(
+                        category = cat,
+                        order = currentOrder,
+                        page = targetPage,
+                        localFavoriteIds = favoriteIds
+                    )
+                    if (gen != searchGen) return@launch
+                    if (reset) {
+                        results = resp.items
+                        page = 1
+                    } else {
+                        val existing = results.map { it.id }.toSet()
+                        results = results + resp.items.filter { !existing.contains(it.id) }
+                        page = targetPage
+                    }
+                    canLoadMore = resp.items.size >= 20
                 }
-                canLoadMore = resp.items.size >= 20
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (gen != searchGen) return@launch
+                if (results.isEmpty()) errorMsg = e.message ?: "搜索失败"
+            } finally {
+                if (gen == searchGen) {
+                    isSearching = false
+                }
             }
-        } catch (e: Exception) {
-            if (results.isEmpty()) errorMsg = e.message ?: "搜索失败"
-        } finally {
-            isSearching = false
         }
     }
 
@@ -162,18 +197,15 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(incomingRequest?.id) {
-        if (incomingRequest != null) {
-            query = incomingRequest.keyword
-            searchScope = incomingRequest.scope
+    LaunchedEffect(initialRequest?.id) {
+        if (initialRequest != null) {
+            query = initialRequest.keyword
+            searchScope = initialRequest.scope
             activeCategory = null
-            onConsumeRequest()
-            results = emptyList()
-            executeSearch(reset = true)
+            triggerSearch(reset = true)
         }
     }
 
-    val gridState = rememberLazyGridState()
     val shouldLoadMore by remember {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -181,7 +213,7 @@ fun SearchScreen(
         }
     }
     LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) executeSearch(reset = false)
+        if (shouldLoadMore) triggerSearch(reset = false)
     }
 
     Column(
@@ -230,10 +262,7 @@ fun SearchScreen(
                         cursorBrush = SolidColor(jm.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
-                            scope.launch {
-                                results = emptyList()
-                                executeSearch(reset = true)
-                            }
+                            triggerSearch(reset = true)
                         }),
                         decorationBox = { inner ->
                             if (query.isEmpty()) {
@@ -253,8 +282,13 @@ fun SearchScreen(
                                 .clickable {
                                     query = ""
                                     if (activeCategory == null) {
+                                        searchJob?.cancel()
+                                        searchGen++
+                                        isSearching = false
+                                        errorMsg = null
                                         hasSearched = false
                                         results = emptyList()
+                                        effectiveScope = null
                                     }
                                 }
                         )
@@ -271,10 +305,7 @@ fun SearchScreen(
                     .clip(CircleShape)
                     .clickable {
                         activeCategory = null
-                        scope.launch {
-                            results = emptyList()
-                            executeSearch(reset = true)
-                        }
+                        triggerSearch(reset = true)
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             )
@@ -295,11 +326,9 @@ fun SearchScreen(
                     onClick = {
                         if (sc != searchScope) {
                             searchScope = sc
+                            effectiveScope = null
                             if (query.isNotBlank()) {
-                                scope.launch {
-                                    results = emptyList()
-                                    executeSearch(reset = true)
-                                }
+                                triggerSearch(reset = true)
                             }
                         }
                     }
@@ -314,10 +343,7 @@ fun SearchScreen(
                         if (tr != timeRange) {
                             timeRange = tr
                             if (query.isNotBlank()) {
-                                scope.launch {
-                                    results = emptyList()
-                                    executeSearch(reset = true)
-                                }
+                                triggerSearch(reset = true)
                             }
                         }
                     }
@@ -341,10 +367,7 @@ fun SearchScreen(
                         if (ord != searchOrder) {
                             searchOrder = ord
                             if (query.isNotBlank() || activeCategory != null) {
-                                scope.launch {
-                                    results = emptyList()
-                                    executeSearch(reset = true)
-                                }
+                                triggerSearch(reset = true)
                             }
                         }
                     }
@@ -367,10 +390,7 @@ fun SearchScreen(
                     onClick = {
                         query = ""
                         activeCategory = cat
-                        scope.launch {
-                            results = emptyList()
-                            executeSearch(reset = true)
-                        }
+                        triggerSearch(reset = true)
                     }
                 )
             }
@@ -414,10 +434,7 @@ fun SearchScreen(
                             FilterChipPill(label = kw, selected = false) {
                                 query = kw
                                 activeCategory = null
-                                scope.launch {
-                                    results = emptyList()
-                                    executeSearch(reset = true)
-                                }
+                                triggerSearch(reset = true)
                             }
                         }
                     }
@@ -441,10 +458,7 @@ fun SearchScreen(
                                 query = tag
                                 searchScope = SearchScope.TAG
                                 activeCategory = null
-                                scope.launch {
-                                    results = emptyList()
-                                    executeSearch(reset = true)
-                                }
+                                triggerSearch(reset = true)
                             }
                         }
                     }
@@ -454,7 +468,7 @@ fun SearchScreen(
             when {
                 isSearching && results.isEmpty() -> LoadingStateView("正在搜索…")
                 errorMsg != null && results.isEmpty() -> ErrorStateView(errorMsg!!) {
-                    scope.launch { executeSearch(reset = true) }
+                    triggerSearch(reset = true)
                 }
                 results.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

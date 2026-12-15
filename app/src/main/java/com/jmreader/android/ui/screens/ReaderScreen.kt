@@ -115,6 +115,7 @@ import com.jmreader.android.core.ReadingProgress
 import com.jmreader.android.ui.theme.JMColors
 import com.jmreader.android.ui.theme.LocalJMColors
 import com.jmreader.android.ui.theme.jmColorsFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -377,6 +378,8 @@ fun ReaderScreen(
             pendingScrollTarget = if (currentPage > 1) currentPage else null
             isLoadingChapter = false
             loadWindow(currentPage)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (gen != chapterGen) return
             chapterError = e.message ?: "加载章节失败"

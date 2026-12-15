@@ -22,15 +22,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SwapVert
@@ -69,6 +72,7 @@ import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.core.SearchScope
 import com.jmreader.android.ui.components.CoverImageView
 import com.jmreader.android.ui.theme.LocalJMColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -98,6 +102,7 @@ fun AlbumDetailScreen(
     var selectingChapters by remember { mutableStateOf(false) }
     var selectedChapterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMenu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     fun copyAlbumId(id: String) {
         clipboard.setText(AnnotatedString(id))
@@ -109,6 +114,8 @@ fun AlbumDetailScreen(
         errorMsg = null
         try {
             detail = store.api.album(albumId, forceRefresh = forceRefresh)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errorMsg = e.message ?: "加载详情失败"
         } finally {
@@ -149,6 +156,7 @@ fun AlbumDetailScreen(
                 }
 
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(top = 64.dp, bottom = 110.dp, start = 16.dp, end = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -181,18 +189,45 @@ fun AlbumDetailScreen(
                                 if (cur.authors.isNotEmpty()) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         cur.authors.forEach { author ->
-                                            Text(
-                                                text = author,
-                                                fontSize = 13.sp,
-                                                color = jm.textDim,
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = jm.card,
+                                                border = BorderStroke(0.6.dp, jm.stroke),
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clip(CircleShape)
                                                     .clickable { onOpenSearch(author, SearchScope.AUTHOR) }
-                                                    .padding(vertical = 1.dp)
-                                            )
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Person,
+                                                        contentDescription = null,
+                                                        tint = jm.textDim,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        text = author,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = jm.text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(Modifier.width(2.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ChevronRight,
+                                                        contentDescription = "搜索同作者作品",
+                                                        tint = jm.textDim,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -628,6 +663,18 @@ fun AlbumDetailScreen(
                         )
                     }
                     detail?.let { d ->
+                        if (d.authors.isNotEmpty()) {
+                            HorizontalDivider()
+                            d.authors.forEach { author ->
+                                DropdownMenuItem(
+                                    text = { Text("搜索同作者：$author") },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenSearch(author, SearchScope.AUTHOR)
+                                    }
+                                )
+                            }
+                        }
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("复制车号 JM${d.id}") },

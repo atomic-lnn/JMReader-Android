@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -94,6 +96,10 @@ fun LibraryScreen(
     var subTab by remember { mutableIntStateOf(0) } // 0=收藏, 1=历史, 2=离线
     var filterQuery by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
+
+    val favGridState = rememberLazyGridState()
+    val histListState = rememberLazyListState()
+    val dlListState = rememberLazyListState()
 
     val filteredFavs = remember(favorites, filterQuery) {
         if (filterQuery.isBlank()) favorites else favorites.filter {
@@ -232,6 +238,7 @@ fun LibraryScreen(
                     EmptyLibraryView("暂无收藏作品")
                 } else {
                     LazyVerticalGrid(
+                        state = favGridState,
                         columns = GridCells.Fixed(3),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -254,6 +261,7 @@ fun LibraryScreen(
                     EmptyLibraryView("暂无阅读历史")
                 } else {
                     LazyColumn(
+                        state = histListState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -319,6 +327,7 @@ fun LibraryScreen(
                     EmptyLibraryView("暂无离线下载作品")
                 } else {
                     LazyColumn(
+                        state = dlListState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
