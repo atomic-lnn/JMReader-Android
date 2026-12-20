@@ -173,6 +173,7 @@ fun JMReaderApp(
                             store = store,
                             state = route.state,
                             onBack = { popRoute(route.routeKey) },
+                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
                             onOpenSearch = { kw, sc -> openSearch(kw, sc) },
                             onOpenReader = { cfg -> readerConfig = cfg }
                         )

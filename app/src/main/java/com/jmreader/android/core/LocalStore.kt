@@ -31,11 +31,27 @@ class LocalStore(context: Context) {
     private val stateFile = File(dataRoot, "state.json")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs = appContext.getSharedPreferences("jmreader_prefs", Context.MODE_PRIVATE)
+    private val authPrefs = appContext.getSharedPreferences("jmreader_auth", Context.MODE_PRIVATE)
     private var state: PersistedState = loadInitialState()
-    val api: JMAPIClient = JMAPIClient(state.settings, cacheRoot)
+    val api: JMAPIClient = JMAPIClient(
+        initialSettings = state.settings,
+        cacheRoot = cacheRoot,
+        prefs = prefs,
+        initialAuthAVS = authPrefs.getString("avs", null),
+        initialAuthJWT = authPrefs.getString("jwt", null),
+        initialDynamicDomains = state.cachedAPIDomains,
+        initialDynamicImageDomains = state.cachedImageDomains
+    )
 
     private val _settings = MutableStateFlow(state.settings)
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _userProfile = MutableStateFlow<JMUserProfile?>(
+        if (!authPrefs.getString("avs", null).isNullOrBlank()) state.userProfile else null
+    )
+    val userProfile: StateFlow<JMUserProfile?> = _userProfile.asStateFlow()
+    val isLoggedIn: Boolean get() = _userProfile.value != null && api.hasAuth()
 
     private val _favorites = MutableStateFlow<List<FavoriteItem>>(emptyList())
     val favorites: StateFlow<List<FavoriteItem>> = _favorites.asStateFlow()
@@ -68,6 +84,8 @@ class LocalStore(context: Context) {
     val cacheFileCount: StateFlow<Int> = _cacheFileCount.asStateFlow()
 
     private val downloadJobs = mutableMapOf<String, Job>()
+    private val downloadPlans = mutableMapOf<String, Pair<AlbumDetail, List<ChapterItem>>>()
+    private val pausedTaskIds = mutableSetOf<String>()
     private var pendingSaveJob: Job? = null
 
     init {
@@ -79,8 +97,12 @@ class LocalStore(context: Context) {
             if (state.cachedAPIDomains.isNotEmpty()) {
                 api.setDynamicDomains(state.cachedAPIDomains)
             }
+            if (state.cachedImageDomains.isNotEmpty()) {
+                api.setDynamicImageDomains(state.cachedImageDomains)
+            }
             refreshCacheStats()
             refreshDynamicDomainsIfNeeded(force = false)
+            syncServerSettingIfNeeded(force = false)
             trimCacheIfNeeded()
         }
     }
@@ -95,6 +117,7 @@ class LocalStore(context: Context) {
 
     private fun syncPublished() {
         _settings.value = state.settings
+        _userProfile.value = if (api.hasAuth()) state.userProfile else null
         _favorites.value = state.favorites.values.sortedByDescending { it.added }
         _favoriteAuthors.value = state.favoriteAuthors.values.sortedByDescending { it.added }
         _history.value = state.history.values.sortedByDescending { it.updated }
@@ -136,6 +159,85 @@ class LocalStore(context: Context) {
         _settings.value = next
         scheduleSave()
         scope.launch { api.updateSettings(next) }
+    }
+
+    // MARK: - Official JM Account Auth & Cloud Sync
+
+    suspend fun login(username: String, password: String): JMUserProfile {
+        val (profile, avs, jwt) = api.login(username, password)
+        authPrefs.edit()
+            .putString("avs", avs)
+            .apply { if (jwt != null) putString("jwt", jwt) else remove("jwt") }
+            .apply()
+        state = state.copy(userProfile = profile)
+        _userProfile.value = profile
+        flushSave()
+        return profile
+    }
+
+    suspend fun loginWithAVS(rawInput: String): JMUserProfile {
+        val (profile, avs) = api.loginWithAVS(rawInput)
+        authPrefs.edit().putString("avs", avs).remove("jwt").apply()
+        state = state.copy(userProfile = profile)
+        _userProfile.value = profile
+        flushSave()
+        return profile
+    }
+
+    suspend fun logout() {
+        authPrefs.edit().clear().apply()
+        api.clearAuth()
+        state = state.copy(userProfile = null)
+        _userProfile.value = null
+        flushSave()
+    }
+
+    suspend fun dailyCheckin(): JMDailyCheckinResult {
+        val uid = _userProfile.value?.uid.orEmpty()
+        return api.dailyCheckin(uid)
+    }
+
+    fun syncCloudFavoritesToLocal(items: List<AlbumSummary>): Int {
+        var added = 0
+        val now = System.currentTimeMillis() / 1000.0
+        for (item in items) {
+            if (!state.favorites.containsKey(item.id)) {
+                state.favorites[item.id] = FavoriteItem(
+                    id = item.id,
+                    title = item.title,
+                    authors = if (item.author.isNotBlank()) listOf(item.author) else emptyList(),
+                    added = now
+                )
+                added++
+            }
+        }
+        if (added > 0) {
+            syncPublished()
+            scheduleSave()
+        }
+        return added
+    }
+
+    // MARK: - Per-Book Reader Display Override
+
+    fun bookDisplay(albumId: String): BookDisplay? = state.bookDisplays[albumId]
+
+    fun setBookDisplay(albumId: String, display: BookDisplay?) {
+        if (display == null) {
+            state.bookDisplays.remove(albumId)
+        } else {
+            state.bookDisplays[albumId] = display
+        }
+        scheduleSave()
+    }
+
+    suspend fun syncServerSettingIfNeeded(force: Boolean = false): JMServerSetting? {
+        val setting = runCatching { api.syncServerSetting(forceRefresh = force) }.getOrNull() ?: return null
+        if (setting.imageHosts.isNotEmpty() && setting.imageHosts != state.cachedImageDomains) {
+            state = state.copy(cachedImageDomains = setting.imageHosts)
+            scheduleSave()
+        }
+        return setting
     }
 
     val favoriteIdSet: Set<String>
@@ -312,7 +414,12 @@ class LocalStore(context: Context) {
     }
 
     fun clearFinishedDownloads() {
-        _activeDownloads.value = _activeDownloads.value.filter { it.status == DownloadTaskState.Status.RUNNING }
+        val active = _activeDownloads.value.filter {
+            it.status == DownloadTaskState.Status.RUNNING || it.status == DownloadTaskState.Status.PAUSED
+        }
+        val activeIds = active.map { it.id }.toSet()
+        downloadPlans.keys.retainAll(activeIds)
+        _activeDownloads.value = active
     }
 
     fun startDownload(album: AlbumDetail, selectedChapterIds: Set<String>? = null) {
@@ -339,6 +446,7 @@ class LocalStore(context: Context) {
             failedPages = 0,
             errorMessage = ""
         )
+        downloadPlans[taskId] = album to chapters
         _activeDownloads.value = listOf(jobState) + _activeDownloads.value
 
         downloadJobs[taskId] = scope.launch {
@@ -346,7 +454,27 @@ class LocalStore(context: Context) {
         }
     }
 
+    fun pauseDownload(taskId: String) {
+        pausedTaskIds.add(taskId)
+        downloadJobs.remove(taskId)?.cancel()
+        updateDownloadState(taskId) { it.copy(status = DownloadTaskState.Status.PAUSED) }
+    }
+
+    fun resumeDownload(taskId: String) {
+        val plan = downloadPlans[taskId] ?: return
+        if (downloadJobs.containsKey(taskId)) return
+        pausedTaskIds.remove(taskId)
+        updateDownloadState(taskId) {
+            it.copy(status = DownloadTaskState.Status.RUNNING, failedPages = 0, errorMessage = "")
+        }
+        downloadJobs[taskId] = scope.launch {
+            runDownload(taskId, plan.first, plan.second)
+        }
+    }
+
     fun cancelDownload(taskId: String) {
+        pausedTaskIds.remove(taskId)
+        downloadPlans.remove(taskId)
         downloadJobs.remove(taskId)?.cancel()
         updateDownloadState(taskId) { it.copy(status = DownloadTaskState.Status.CANCELLED) }
     }
@@ -430,9 +558,17 @@ class LocalStore(context: Context) {
                     }
                 }
 
-                val savedFiles = fileSlots.filterNotNull()
-                if (savedFiles.isNotEmpty()) {
-                    existingChapters[ch.id] = DownloadedChapter(ch.id, ch.title, ch.index, savedFiles)
+                // 始终保留每页完整槽位路径，避免个别坏页导致后续页码错位
+                val allExpectedPaths = DownloadedChapter.paths(folderName, photo.imageNames.size)
+                val savedCount = fileSlots.count { it != null }
+                if (savedCount > 0 || allExpectedPaths.isNotEmpty()) {
+                    existingChapters[ch.id] = DownloadedChapter(
+                        id = ch.id,
+                        title = ch.title,
+                        index = ch.index,
+                        files = allExpectedPaths,
+                        expectedCount = photo.imageNames.size
+                    )
                     val sorted = existingChapters.values.sortedBy { it.index }
                     state.downloads[album.id] = DownloadedAlbum(
                         id = album.id,
@@ -445,6 +581,7 @@ class LocalStore(context: Context) {
                 }
             }
 
+            downloadPlans.remove(taskId)
             updateDownloadState(taskId) {
                 if (it.status == DownloadTaskState.Status.RUNNING) {
                     it.copy(status = DownloadTaskState.Status.DONE)
@@ -454,7 +591,10 @@ class LocalStore(context: Context) {
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) {
-                updateDownloadState(taskId) { it.copy(status = DownloadTaskState.Status.CANCELLED) }
+                val isPaused = pausedTaskIds.contains(taskId)
+                updateDownloadState(taskId) {
+                    it.copy(status = if (isPaused) DownloadTaskState.Status.PAUSED else DownloadTaskState.Status.CANCELLED)
+                }
             } else {
                 updateDownloadState(taskId) {
                     it.copy(status = DownloadTaskState.Status.FAILED, errorMessage = t.message ?: "下载失败")
@@ -504,8 +644,15 @@ class LocalStore(context: Context) {
         var broken = 0
         var repaired = 0
         var failed = 0
+        val updatedChapters = mutableListOf<DownloadedChapter>()
+        var changed = false
 
-        for (ch in album.chapters) {
+        for (rawCh in album.chapters) {
+            val photo = if (rawCh.expectedCount == null) runCatching { api.chapter(rawCh.id) }.getOrNull() else null
+            val ch = rawCh.normalized(remoteCount = photo?.imageNames?.size)
+            if (ch != rawCh) changed = true
+            updatedChapters.add(ch)
+
             val brokenIndices = mutableListOf<Int>()
             withContext(Dispatchers.IO) {
                 for ((pIdx, rel) in ch.files.withIndex()) {
@@ -518,25 +665,28 @@ class LocalStore(context: Context) {
                 }
             }
             if (brokenIndices.isNotEmpty()) {
-                val photo = runCatching { api.chapter(ch.id) }.getOrNull()
-                if (photo == null) {
+                val resolvedPhoto = photo ?: runCatching { api.chapter(ch.id) }.getOrNull()
+                if (resolvedPhoto == null) {
                     failed += brokenIndices.size
                     continue
                 }
                 for (pIdx in brokenIndices) {
-                    if (pIdx >= photo.imageNames.size) {
+                    if (pIdx >= resolvedPhoto.imageNames.size) {
                         failed++
                         continue
                     }
-                    val imgName = photo.imageNames[pIdx]
+                    val imgName = resolvedPhoto.imageNames[pIdx]
                     val destFile = File(albumDir, ch.files[pIdx])
+                    destFile.parentFile?.mkdirs()
                     val data = runCatching {
-                        api.fetchPageData(photo.id, imgName, photo.scrambleId, forceRefresh = true)
+                        api.fetchPageData(resolvedPhoto.id, imgName, resolvedPhoto.scrambleId, forceRefresh = true)
                     }.getOrNull()
                     if (data != null) {
                         val valid = withContext(Dispatchers.IO) {
                             destFile.writeBytes(data)
-                            OfflineExportHelper.isValidImageFile(destFile)
+                            val ok = OfflineExportHelper.isValidImageFile(destFile)
+                            if (!ok) destFile.delete()
+                            ok
                         }
                         if (valid) repaired++ else failed++
                     } else {
@@ -544,6 +694,11 @@ class LocalStore(context: Context) {
                     }
                 }
             }
+        }
+        if (changed) {
+            state.downloads[id] = album.copy(chapters = updatedChapters)
+            syncPublished()
+            scheduleSave()
         }
         return RepairReport(total, broken, repaired, failed)
     }

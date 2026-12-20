@@ -1,21 +1,23 @@
 package com.jmreader.android.core
 
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,16 +26,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class JMAPIException(message: String) : Exception(message)
+open class JMAPIException(message: String) : Exception(message)
+class JMAuthRequiredException(message: String) : JMAPIException(message)
+class JMBusinessException(val code: Int, message: String) : JMAPIException(message.ifEmpty { "接口错误 code=$code" })
 
 class JMAPIClient(
     initialSettings: AppSettings,
-    cacheRoot: File
+    cacheRoot: File,
+    private val prefs: SharedPreferences? = null,
+    initialAuthAVS: String? = null,
+    initialAuthJWT: String? = null,
+    initialDynamicDomains: List<String> = emptyList(),
+    initialDynamicImageDomains: List<String> = emptyList()
 ) {
     companion object {
         val DEFAULT_API_DOMAINS = listOf(
@@ -63,18 +74,27 @@ class JMAPIClient(
         private const val API_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36"
+
+        private const val PREF_API_DOMAIN = "preferred_api_domain"
+        private const val PREF_IMAGE_DOMAIN = "preferred_image_domain"
+        private const val DOMAIN_COOLDOWN_MS = 90_000L
     }
 
     private data class CacheBox<T>(val value: T, val expiresAtMs: Long) {
         val isValid: Boolean get() = System.currentTimeMillis() < expiresAtMs
     }
 
-    private data class HttpResult(val code: Int, val isSuccessful: Boolean, val body: ByteArray)
+    private data class HttpResult(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: ByteArray,
+        val setCookies: List<String> = emptyList()
+    )
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(18, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val probeClient: OkHttpClient = OkHttpClient.Builder()
@@ -85,11 +105,28 @@ class JMAPIClient(
 
     private val lock = Mutex()
     private var settings: AppSettings = initialSettings
-    private var dynamicAPIDomains: List<String> = emptyList()
-    @Volatile var preferredAPIDomain: String? = null
+    @Volatile var activeAppVersion: String = JMCrypto.DEFAULT_APP_VERSION
         private set
-    @Volatile var preferredImageDomain: String? = null
+    private var dynamicAPIDomains: List<String> = initialDynamicDomains
+        .map { cleanDomain(it) }.filter { it.isNotEmpty() }.distinct()
+    private var dynamicImageDomains: List<String> = initialDynamicImageDomains
+        .map { cleanDomain(it) }.filter { it.isNotEmpty() }.distinct()
+    @Volatile var preferredAPIDomain: String? =
+        prefs?.getString(PREF_API_DOMAIN, null)?.trim()?.takeIf { it.isNotEmpty() }
         private set
+    @Volatile var preferredImageDomain: String? =
+        prefs?.getString(PREF_IMAGE_DOMAIN, null)?.trim()?.takeIf { it.isNotEmpty() }
+        private set
+
+    private val failedAPIDomains = mutableMapOf<String, Long>()
+    private val failedImageDomains = mutableMapOf<String, Long>()
+
+    @Volatile private var authAVS: String? = initialAuthAVS?.trim()?.takeIf { it.isNotEmpty() }
+    @Volatile private var authJWT: String? = initialAuthJWT?.trim()?.takeIf { it.isNotEmpty() }
+
+    private var serverSettingCache: CacheBox<JMServerSetting>? = null
+    private var serverScrambleId: Int? = null
+    private var serverScrambleIdFetchedAtMs: Long = 0L
 
     private val scrambleCache = mutableMapOf<String, Int>()
     private val photoCache = mutableMapOf<String, PhotoDetail>()
@@ -115,9 +152,28 @@ class JMAPIClient(
         memoryCoverCache.put(albumId, bitmap)
     }
 
+    private fun savePreferredAPIDomainLocked(domain: String?) {
+        val cleaned = domain?.trim()?.takeIf { it.isNotEmpty() }
+        preferredAPIDomain = cleaned
+        prefs?.edit()?.apply {
+            if (cleaned != null) putString(PREF_API_DOMAIN, cleaned) else remove(PREF_API_DOMAIN)
+            apply()
+        }
+    }
+
+    private fun savePreferredImageDomainLocked(domain: String?) {
+        val cleaned = domain?.trim()?.takeIf { it.isNotEmpty() }
+        preferredImageDomain = cleaned
+        prefs?.edit()?.apply {
+            if (cleaned != null) putString(PREF_IMAGE_DOMAIN, cleaned) else remove(PREF_IMAGE_DOMAIN)
+            apply()
+        }
+    }
+
     suspend fun updateSettings(newSettings: AppSettings) = lock.withLock {
         if (newSettings.apiDomains != settings.apiDomains) {
-            preferredAPIDomain = null
+            savePreferredAPIDomainLocked(null)
+            failedAPIDomains.clear()
             promoteCache = null
             rankingCache.clear()
             hotTagsCache = null
@@ -126,15 +182,44 @@ class JMAPIClient(
             tagSearchCache.clear()
         }
         if (newSettings.imageDomains != settings.imageDomains) {
-            preferredImageDomain = null
+            savePreferredImageDomainLocked(null)
+            failedImageDomains.clear()
         }
         settings = newSettings
+    }
+
+    suspend fun setAuth(avs: String?, jwtToken: String?) = lock.withLock {
+        authAVS = avs?.trim()?.takeIf { it.isNotEmpty() }
+        authJWT = jwtToken?.trim()?.takeIf { it.isNotEmpty() }
+        clearUserScopedCachesLocked()
+    }
+
+    suspend fun clearAuth() = lock.withLock {
+        authAVS = null
+        authJWT = null
+        clearUserScopedCachesLocked()
+    }
+
+    fun hasAuth(): Boolean = !authAVS.isNullOrEmpty()
+
+    private fun clearUserScopedCachesLocked() {
+        albumCache.clear()
+        promoteCache = null
+        rankingCache.clear()
+        searchCache.clear()
+        tagSearchCache.clear()
     }
 
     suspend fun setDynamicDomains(domains: List<String>) = lock.withLock {
         val seen = LinkedHashSet<String>()
         domains.map { cleanDomain(it) }.filter { it.isNotEmpty() }.forEach { seen.add(it) }
         dynamicAPIDomains = seen.toList()
+    }
+
+    suspend fun setDynamicImageDomains(domains: List<String>) = lock.withLock {
+        val seen = LinkedHashSet<String>()
+        domains.map { cleanDomain(it) }.filter { it.isNotEmpty() }.forEach { seen.add(it) }
+        dynamicImageDomains = seen.toList()
     }
 
     private fun cleanDomain(raw: String): String =
@@ -160,12 +245,18 @@ class JMAPIClient(
 
     suspend fun selectAPIDomain(domain: String) = lock.withLock {
         val c = cleanDomain(domain)
-        if (c.isNotEmpty()) preferredAPIDomain = c
+        if (c.isNotEmpty()) {
+            failedAPIDomains.remove(c)
+            savePreferredAPIDomainLocked(c)
+        }
     }
 
     suspend fun selectImageDomain(domain: String) = lock.withLock {
         val c = cleanDomain(domain)
-        if (c.isNotEmpty()) preferredImageDomain = c
+        if (c.isNotEmpty()) {
+            failedImageDomains.remove(c)
+            savePreferredImageDomainLocked(c)
+        }
     }
 
     private fun apiDomainsLocked(): List<String> {
@@ -188,7 +279,11 @@ class JMAPIClient(
 
     private fun imageDomainsLocked(): List<String> {
         val custom = splitDomains(settings.imageDomains)
-        val base = (if (custom.isEmpty()) DEFAULT_IMAGE_DOMAINS else custom).toMutableList()
+        val base = when {
+            custom.isNotEmpty() -> custom
+            dynamicImageDomains.isNotEmpty() -> (dynamicImageDomains + DEFAULT_IMAGE_DOMAINS).distinct()
+            else -> DEFAULT_IMAGE_DOMAINS
+        }.toMutableList()
         val pref = preferredImageDomain
         if (pref != null) {
             val idx = base.indexOf(pref)
@@ -200,45 +295,136 @@ class JMAPIClient(
         return base
     }
 
-    suspend fun refreshDynamicDomains(): List<String> {
-        var lastErr: Exception = JMAPIException("动态域名配置获取失败")
-        for (urlStr in DOMAIN_SERVER_URLS) {
-            try {
-                val req = Request.Builder()
-                    .url(urlStr)
-                    .header("User-Agent", API_USER_AGENT)
-                    .build()
-                val res = client.newCall(req).awaitBytes()
-                if (!res.isSuccessful) throw JMAPIException("HTTP ${res.code}")
-                val text = String(res.body, Charsets.UTF_8)
-                if (text.isEmpty()) throw JMAPIException("动态域名返回为空")
-                val parsed = JMCrypto.decryptDomainServerText(text)
-                if (parsed.isNotEmpty()) {
-                    lock.withLock {
-                        dynamicAPIDomains = parsed
-                        if (preferredAPIDomain != null && !parsed.contains(preferredAPIDomain)) {
-                            preferredAPIDomain = parsed.first()
-                        }
-                    }
-                    return parsed
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastErr = e
+    private suspend fun orderedAPIDomains(): List<String> = lock.withLock {
+        val all = apiDomainsLocked()
+        val now = System.currentTimeMillis()
+        val fresh = mutableListOf<String>()
+        val cooling = mutableListOf<String>()
+        for (domain in all) {
+            val until = failedAPIDomains[domain]
+            if (until != null && until > now) cooling.add(domain) else fresh.add(domain)
+        }
+        fresh + cooling
+    }
+
+    private suspend fun orderedImageDomains(): List<String> = lock.withLock {
+        val all = imageDomainsLocked()
+        val now = System.currentTimeMillis()
+        val fresh = mutableListOf<String>()
+        val cooling = mutableListOf<String>()
+        for (domain in all) {
+            val until = failedImageDomains[domain]
+            if (until != null && until > now) cooling.add(domain) else fresh.add(domain)
+        }
+        fresh + cooling
+    }
+
+    private fun mapAllDomainsError(err: Throwable): JMAPIException {
+        if (err is JMAPIException && err !is JMAuthRequiredException && err !is JMBusinessException) {
+            if (err.message?.startsWith("全部接口域名均连接失败") == true) return err
+        }
+        val msg = err.message ?: err.javaClass.simpleName
+        return if (err is SSLException || err is ConnectException) {
+            JMAPIException("全部接口域名均连接失败：$msg（请确认已开启代理/VPN 并放行禁漫域名，或在「我的 → 线路测速」检查连通性）")
+        } else {
+            JMAPIException("全部接口域名均连接失败：$msg")
+        }
+    }
+
+    /** 调用禁漫官方 GET /setting，同步最新客户端版本号、动态图床域名（img_host）与全局 scramble_id */
+    suspend fun syncServerSetting(forceRefresh: Boolean = false): JMServerSetting {
+        if (!forceRefresh) {
+            lock.withLock {
+                serverSettingCache?.takeIf { it.isValid }?.let { return it.value }
             }
         }
-        throw lastErr
+        val data = requestJson(path = "/setting", includeAuth = false)
+        val rawVersion = asString(data.opt("jm3_version"), asString(data.opt("version"))).trim()
+        if (rawVersion.isNotEmpty() && JMCrypto.isVersionNewer(rawVersion, activeAppVersion)) {
+            activeAppVersion = rawVersion
+        }
+
+        val hosts = LinkedHashSet<String>()
+        fun addHost(raw: String) {
+            val cleaned = cleanDomain(raw)
+            if (cleaned.isNotEmpty() && cleaned.contains(".")) hosts.add(cleaned)
+        }
+        addHost(asString(data.opt("img_host")))
+        for (extra in asStringArray(data.opt("img_hosts") ?: data.opt("cdn_list"))) {
+            addHost(extra)
+        }
+        val hostList = hosts.toList()
+        if (hostList.isNotEmpty()) {
+            setDynamicImageDomains(hostList)
+        }
+
+        val sid = asInt(data.opt("scramble_id"))
+        val parsedScrambleId = sid.takeIf { it > 0 }
+        lock.withLock {
+            if (parsedScrambleId != null) {
+                serverScrambleId = parsedScrambleId
+                serverScrambleIdFetchedAtMs = System.currentTimeMillis()
+            }
+        }
+        val setting = JMServerSetting(
+            appVersion = activeAppVersion,
+            imageHosts = hostList,
+            scrambleId = parsedScrambleId
+        )
+        lock.withLock {
+            serverSettingCache = CacheBox(setting, System.currentTimeMillis() + 21_600_000L)
+        }
+        return setting
+    }
+
+    suspend fun refreshDynamicDomains(): List<String> = coroutineScope {
+        val jobs = DOMAIN_SERVER_URLS.map { urlStr ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(urlStr)
+                        .header("User-Agent", API_USER_AGENT)
+                        .build()
+                    val res = probeClient.newCall(req).awaitBytes()
+                    if (!res.isSuccessful) throw JMAPIException("HTTP ${res.code}")
+                    val text = String(res.body, Charsets.UTF_8)
+                    if (text.isEmpty()) throw JMAPIException("动态域名返回为空")
+                    val parsed = JMCrypto.decryptDomainServerText(text)
+                    if (parsed.isEmpty()) throw JMAPIException("动态域名配置为空")
+                    parsed
+                }
+            }
+        }
+        var lastErr: Throwable = JMAPIException("动态域名配置获取失败")
+        for (job in jobs) {
+            val outcome = job.await()
+            outcome.onSuccess { parsed ->
+                jobs.forEach { it.cancel() }
+                lock.withLock {
+                    dynamicAPIDomains = parsed
+                    failedAPIDomains.clear()
+                    if (preferredAPIDomain == null || !parsed.contains(preferredAPIDomain)) {
+                        savePreferredAPIDomainLocked(parsed.first())
+                    }
+                }
+                return@coroutineScope parsed
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                lastErr = err
+            }
+        }
+        throw (lastErr as? Exception) ?: JMAPIException(lastErr.message ?: "动态域名配置获取失败")
     }
 
     suspend fun probeAPIDomains(): List<DomainProbeResult> = coroutineScope {
-        val candidates = currentAPIDomains()
+        val candidates = orderedAPIDomains()
+        val appVer = activeAppVersion
         val results = candidates.map { domain ->
             async(Dispatchers.IO) {
                 val start = System.currentTimeMillis()
                 try {
                     val ts = System.currentTimeMillis() / 1000L
-                    val (token, tokenparam) = JMCrypto.tokenAndParam(ts)
+                    val (token, tokenparam) = JMCrypto.tokenAndParam(ts, appVersion = appVer)
                     val url = "https://$domain/categories/filter?page=1&order=&c=0&o=mv_w"
                     val req = Request.Builder()
                         .url(url)
@@ -248,7 +434,15 @@ class JMAPIClient(
                         .build()
                     val res = probeClient.newCall(req).awaitBytes()
                     val ms = (System.currentTimeMillis() - start).toInt()
-                    DomainProbeResult(domain, isImage = false, latencyMs = if (res.isSuccessful) ms else null, reachable = res.isSuccessful)
+                    val validJM = if (res.isSuccessful) {
+                        val root = JMCrypto.extractJsonObject(res.body)
+                        val code = root?.optInt("code", -1) ?: -1
+                        val encoded = root?.optString("data", "") ?: ""
+                        code == 200 && encoded.isNotEmpty() && runCatching {
+                            JMCrypto.decryptResponseData(encoded, ts)
+                        }.isSuccess
+                    } else false
+                    DomainProbeResult(domain, isImage = false, latencyMs = if (validJM) ms else null, reachable = validJM)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -261,14 +455,21 @@ class JMAPIClient(
             compareByDescending<DomainProbeResult> { it.reachable }
                 .thenBy { it.latencyMs ?: Int.MAX_VALUE }
         )
-        sorted.firstOrNull { it.reachable }?.let { fastest ->
-            lock.withLock { preferredAPIDomain = fastest.domain }
+        lock.withLock {
+            val now = System.currentTimeMillis()
+            for (r in sorted) {
+                if (r.reachable) failedAPIDomains.remove(r.domain)
+                else failedAPIDomains[r.domain] = now + DOMAIN_COOLDOWN_MS
+            }
+            sorted.firstOrNull { it.reachable }?.let { fastest ->
+                savePreferredAPIDomainLocked(fastest.domain)
+            }
         }
         sorted
     }
 
     suspend fun probeImageDomains(): List<DomainProbeResult> = coroutineScope {
-        val candidates = currentImageDomains()
+        val candidates = orderedImageDomains()
         val ref = "https://${currentPreferredAPIDomain() ?: DEFAULT_API_DOMAINS[0]}/"
         val results = candidates.map { domain ->
             async(Dispatchers.IO) {
@@ -283,7 +484,7 @@ class JMAPIClient(
                         .build()
                     val res = probeClient.newCall(req).awaitBytes()
                     val ms = (System.currentTimeMillis() - start).toInt()
-                    val ok = res.isSuccessful && res.body.size > 1024
+                    val ok = res.isSuccessful && res.body.size > 1024 && OfflineExportHelper.isValidImageBytes(res.body)
                     DomainProbeResult(domain, isImage = true, latencyMs = if (ok) ms else null, reachable = ok)
                 } catch (e: CancellationException) {
                     throw e
@@ -297,8 +498,15 @@ class JMAPIClient(
             compareByDescending<DomainProbeResult> { it.reachable }
                 .thenBy { it.latencyMs ?: Int.MAX_VALUE }
         )
-        sorted.firstOrNull { it.reachable }?.let { fastest ->
-            lock.withLock { preferredImageDomain = fastest.domain }
+        lock.withLock {
+            val now = System.currentTimeMillis()
+            for (r in sorted) {
+                if (r.reachable) failedImageDomains.remove(r.domain)
+                else failedImageDomains[r.domain] = now + DOMAIN_COOLDOWN_MS
+            }
+            sorted.firstOrNull { it.reachable }?.let { fastest ->
+                savePreferredImageDomainLocked(fastest.domain)
+            }
         }
         sorted
     }
@@ -312,53 +520,494 @@ class JMAPIClient(
         return builder.build().toString()
     }
 
+    private suspend fun performSingleAPIRequest(
+        domain: String,
+        path: String,
+        query: Map<String, String>,
+        method: String,
+        formBody: Map<String, String>?,
+        includeAuth: Boolean,
+        secret: String
+    ): Pair<JSONObject, List<String>> {
+        val ts = System.currentTimeMillis() / 1000L
+        val (token, tokenparam) = JMCrypto.tokenAndParam(ts, appVersion = activeAppVersion, secret = secret)
+        val url = buildUrl(domain, path, query)
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("user-agent", API_USER_AGENT)
+            .header("token", token)
+            .header("tokenparam", tokenparam)
+
+        if (includeAuth) {
+            val avs = authAVS
+            if (!avs.isNullOrEmpty()) {
+                reqBuilder.header("Cookie", "AVS=$avs")
+            }
+            val jwt = authJWT
+            if (!jwt.isNullOrEmpty() && path != "/login") {
+                reqBuilder.header("Authorization", "Bearer $jwt")
+            }
+        }
+
+        if (method.equals("POST", ignoreCase = true)) {
+            val fb = FormBody.Builder()
+            formBody?.forEach { (k, v) -> fb.add(k, v) }
+            reqBuilder.post(fb.build())
+        }
+
+        val res = client.newCall(reqBuilder.build()).awaitBytes()
+        if (!res.isSuccessful) {
+            val serverErr = JMCrypto.extractJsonObject(res.body)?.optString("errorMsg", "")?.trim().orEmpty()
+            if (res.code == 401) {
+                if (path == "/login") {
+                    throw JMBusinessException(401, serverErr.ifEmpty { "账号或密码错误" })
+                }
+                throw JMAuthRequiredException(serverErr.ifEmpty { "登录状态已过期，请重新登录" })
+            }
+            if (serverErr.isNotEmpty()) {
+                throw JMBusinessException(res.code, serverErr)
+            }
+            throw JMAPIException("接口返回 HTTP ${res.code}")
+        }
+
+        val root = JMCrypto.extractJsonObject(res.body)
+            ?: throw JMAPIException("接口返回的不是合法 JSON")
+        val code = asInt(root.opt("code"), -1)
+        if (code != 200) {
+            val msg = asString(root.opt("errorMsg")).trim()
+            if (code == 401) {
+                throw JMAuthRequiredException(msg.ifEmpty { "请先登录禁漫账号" })
+            }
+            throw JMBusinessException(code, msg)
+        }
+        val encoded = root.optString("data", "")
+        if (encoded.isEmpty()) {
+            val msg = asString(root.opt("errorMsg")).trim()
+            if (msg.isNotEmpty()) throw JMBusinessException(code, msg)
+            throw JMAPIException("接口未返回有效 data 字段")
+        }
+
+        val plainBytes = JMCrypto.decryptResponseData(encoded, ts)
+        val plainText = String(plainBytes, Charsets.UTF_8).trim()
+        val jsonObj = if (plainText.startsWith("[")) {
+            JSONObject().apply { put("content", JSONArray(plainText)) }
+        } else {
+            JMCrypto.extractJsonObject(plainBytes) ?: JSONObject(plainText)
+        }
+        return jsonObj to res.setCookies
+    }
+
     private suspend fun requestJson(
         path: String,
         query: Map<String, String> = emptyMap(),
+        method: String = "GET",
+        formBody: Map<String, String>? = null,
+        includeAuth: Boolean = true,
+        retryDomains: Boolean = true,
         secret: String = JMCrypto.TOKEN_SECRET
-    ): JSONObject {
-        val domains = currentAPIDomains()
-        var lastError: Exception = JMAPIException("无可用域名")
+    ): JSONObject = requestJsonWithCookies(
+        path = path,
+        query = query,
+        method = method,
+        formBody = formBody,
+        includeAuth = includeAuth,
+        retryDomains = retryDomains,
+        secret = secret
+    ).first
 
-        for (domain in domains) {
-            try {
-                val ts = System.currentTimeMillis() / 1000L
-                val (token, tokenparam) = JMCrypto.tokenAndParam(ts, secret = secret)
-                val url = buildUrl(domain, path, query)
-                val req = Request.Builder()
-                    .url(url)
-                    .header("user-agent", API_USER_AGENT)
-                    .header("token", token)
-                    .header("tokenparam", tokenparam)
-                    .build()
+    private suspend fun requestJsonWithCookies(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        method: String = "GET",
+        formBody: Map<String, String>? = null,
+        includeAuth: Boolean = true,
+        retryDomains: Boolean = true,
+        secret: String = JMCrypto.TOKEN_SECRET
+    ): Pair<JSONObject, List<String>> {
+        val domains = orderedAPIDomains().take(if (retryDomains) 6 else 1)
+        if (domains.isEmpty()) throw JMAPIException("无可用域名")
 
-                val res = client.newCall(req).awaitBytes()
-                if (!res.isSuccessful) throw JMAPIException("接口返回 HTTP ${res.code}")
-
-                val root = JSONObject(String(res.body, Charsets.UTF_8))
-                val code = root.optInt("code", -1)
-                if (code != 200) {
-                    val msg = root.optString("errorMsg", "")
-                    throw JMAPIException(msg.ifEmpty { "接口错误 code=$code" })
+        if (!retryDomains || domains.size == 1) {
+            val domain = domains[0]
+            return try {
+                val out = performSingleAPIRequest(domain, path, query, method, formBody, includeAuth, secret)
+                lock.withLock {
+                    failedAPIDomains.remove(domain)
+                    if (domain != preferredAPIDomain) savePreferredAPIDomainLocked(domain)
                 }
-                val encoded = root.optString("data", "")
-                if (encoded.isEmpty()) throw JMAPIException("接口未返回有效 data 字段")
-
-                val plainBytes = JMCrypto.decryptResponseData(encoded, ts)
-                val plainText = String(plainBytes, Charsets.UTF_8).trim()
-                preferredAPIDomain = domain
-                return if (plainText.startsWith("[")) {
-                    JSONObject().apply { put("content", JSONArray(plainText)) }
-                } else {
-                    JSONObject(plainText)
-                }
+                out
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: JMAuthRequiredException) {
+                throw e
+            } catch (e: JMBusinessException) {
+                throw e
             } catch (e: Exception) {
-                lastError = e
+                lock.withLock { failedAPIDomains[domain] = System.currentTimeMillis() + DOMAIN_COOLDOWN_MS }
+                throw mapAllDomainsError(e)
             }
         }
-        throw JMAPIException("全部接口域名均连接失败：${lastError.message}")
+
+        // 错峰竞速：首选域名 450ms 未返回则并发试探下一个，最快成功者胜出并取消其余请求
+        return coroutineScope {
+            val winner = CompletableDeferred<Pair<String, Pair<JSONObject, List<String>>>>()
+            var terminalError: Throwable? = null
+            var lastError: Throwable = JMAPIException("无可用域名")
+            val errLock = Mutex()
+            var remaining = domains.size
+
+            val jobs = domains.mapIndexed { idx, domain ->
+                async(Dispatchers.IO) {
+                    if (idx > 0) delay(idx * 450L)
+                    if (winner.isCompleted) return@async
+                    try {
+                        val res = performSingleAPIRequest(domain, path, query, method, formBody, includeAuth, secret)
+                        winner.complete(domain to res)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: JMAuthRequiredException) {
+                        errLock.withLock { if (terminalError == null) terminalError = e }
+                        winner.completeExceptionally(e)
+                    } catch (e: JMBusinessException) {
+                        errLock.withLock { if (terminalError == null) terminalError = e }
+                        winner.completeExceptionally(e)
+                    } catch (e: Throwable) {
+                        lock.withLock {
+                            if (e.message?.contains("HTTP 404") != true) {
+                                failedAPIDomains[domain] = System.currentTimeMillis() + DOMAIN_COOLDOWN_MS
+                            }
+                        }
+                        val allDone = errLock.withLock {
+                            lastError = e
+                            remaining--
+                            remaining <= 0
+                        }
+                        if (allDone && !winner.isCompleted) {
+                            winner.completeExceptionally(terminalError ?: mapAllDomainsError(lastError))
+                        }
+                    }
+                }
+            }
+
+            try {
+                val (winDomain, result) = winner.await()
+                jobs.forEach { it.cancel() }
+                lock.withLock {
+                    failedAPIDomains.remove(winDomain)
+                    if (winDomain != preferredAPIDomain) savePreferredAPIDomainLocked(winDomain)
+                }
+                result
+            } catch (e: Throwable) {
+                jobs.forEach { it.cancel() }
+                throw e
+            }
+        }
+    }
+
+    private fun extractAVSFromCookies(setCookies: List<String>): String? {
+        val regex = Regex("""AVS=([^;,\s]+)""")
+        for raw in setCookies {
+            val m = regex.find(raw)
+            val token = m?.groupValues?.getOrNull(1)?.trim()
+            if (!token.isNullOrEmpty()) return token
+        }
+        return null
+    }
+
+    // MARK: - Official JM Account Auth & Social Endpoints
+
+    suspend fun login(username: String, password: String): Triple<JMUserProfile, String, String?> {
+        val user = username.trim()
+        if (user.isEmpty() || password.isEmpty()) {
+            throw JMAPIException("请输入账号和密码")
+        }
+        val (data, cookies) = requestJsonWithCookies(
+            path = "/login",
+            method = "POST",
+            formBody = mapOf("username" to user, "password" to password),
+            includeAuth = false,
+            retryDomains = true
+        )
+        val avsFromBody = asString(data.opt("s")).trim()
+        val avs = avsFromBody.ifEmpty { extractAVSFromCookies(cookies).orEmpty() }
+        if (avs.isEmpty()) {
+            val msg = asString(data.opt("message")).trim()
+            throw JMAPIException(msg.ifEmpty { "登录失败：服务端未返回有效会话凭证" })
+        }
+        val jwt = asString(data.opt("jwttoken")).trim().takeIf { it.isNotEmpty() }
+        val profile = JMUserProfile(
+            uid = asString(data.opt("uid")),
+            username = asString(data.opt("username"), user),
+            nickname = asString(data.opt("fname")),
+            email = asString(data.opt("email")),
+            photo = asString(data.opt("photo")),
+            level = asInt(data.opt("level"), 1),
+            levelName = asString(data.opt("level_name")),
+            coin = asInt(data.opt("coin")),
+            exp = asString(data.opt("exp")),
+            nextLevelExp = asInt(data.opt("nextLevelExp")),
+            expPercent = asInt(data.opt("expPercent")),
+            albumFavorites = asInt(data.opt("album_favorites")),
+            albumFavoritesMax = asInt(data.opt("album_favorites_max")),
+            loggedInAt = System.currentTimeMillis() / 1000.0,
+            isAVSOnly = false
+        )
+        setAuth(avs, jwt)
+        return Triple(profile, avs, jwt)
+    }
+
+    suspend fun loginWithAVS(rawInput: String): Pair<JMUserProfile, String> {
+        var cleaned = rawInput.trim()
+        Regex("""AVS=([^;,\s]+)""").find(cleaned)?.groupValues?.getOrNull(1)?.let {
+            cleaned = it
+        }
+        cleaned = cleaned.trim(';', '"', '\'', ' ')
+        if (cleaned.isEmpty()) throw JMAPIException("请输入有效的 AVS Cookie 值")
+
+        val prevAVS = authAVS
+        val prevJWT = authJWT
+        setAuth(cleaned, null)
+        return try {
+            val favPage = favoriteFolder(page = 1, folderId = "0", order = JMFavoriteOrder.FAVORITE_TIME)
+            val profile = JMUserProfile(
+                uid = "",
+                username = "AVS 会话用户",
+                nickname = "AVS 会话用户",
+                email = "",
+                photo = "",
+                level = 0,
+                levelName = "Cookie 登录",
+                coin = 0,
+                exp = "",
+                nextLevelExp = 0,
+                expPercent = 0,
+                albumFavorites = favPage.total,
+                albumFavoritesMax = 0,
+                loggedInAt = System.currentTimeMillis() / 1000.0,
+                isAVSOnly = true
+            )
+            profile to cleaned
+        } catch (e: CancellationException) {
+            setAuth(prevAVS, prevJWT)
+            throw e
+        } catch (e: Exception) {
+            setAuth(prevAVS, prevJWT)
+            throw JMAuthRequiredException("AVS 无效或已过期：${e.message}")
+        }
+    }
+
+    suspend fun favoriteFolder(
+        page: Int = 1,
+        folderId: String = "0",
+        order: JMFavoriteOrder = JMFavoriteOrder.FAVORITE_TIME
+    ): JMFavoritePage {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val data = requestJson(
+            path = "/favorite",
+            query = mapOf(
+                "page" to page.coerceAtLeast(1).toString(),
+                "folder_id" to folderId.ifEmpty { "0" },
+                "o" to order.rawValue
+            ),
+            includeAuth = true
+        )
+        val items = parseSummaryList(data.opt("list") ?: data.opt("content"))
+        val total = asInt(data.opt("total"), items.size)
+
+        val folders = mutableListOf(JMFavoriteFolder("0", "全部收藏"))
+        val seen = HashSet<String>().apply { add("0") }
+        val rawFolders = data.optJSONArray("folder_list")
+        if (rawFolders != null) {
+            for (i in 0 until rawFolders.length()) {
+                val row = rawFolders.optJSONObject(i) ?: continue
+                val fid = asString(row.opt("FID"), asString(row.opt("0")))
+                val name = asString(row.opt("name"), asString(row.opt("2")))
+                if (fid.isNotEmpty() && seen.add(fid)) {
+                    folders.add(JMFavoriteFolder(fid, name.ifEmpty { "收藏夹 $fid" }))
+                }
+            }
+        }
+        return JMFavoritePage(items, folders, total, page.coerceAtLeast(1))
+    }
+
+    suspend fun toggleCloudFavorite(albumId: String): Pair<Boolean, String> {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val data = requestJson(
+            path = "/favorite",
+            method = "POST",
+            formBody = mapOf("aid" to albumId),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val status = asString(data.opt("status")).lowercase()
+        val typeStr = asString(data.opt("type")).lowercase()
+        val msg = asString(data.opt("msg")).trim()
+        if (status.isNotEmpty() && status != "ok" && status != "success") {
+            throw JMBusinessException(400, msg.ifEmpty { "云端收藏操作失败" })
+        }
+        val added = when (typeStr) {
+            "add" -> true
+            "remove", "del" -> false
+            else -> !(msg.contains("移除") || msg.contains("刪除") || msg.contains("删除") || msg.contains("取消"))
+        }
+        lock.withLock { albumCache.remove(albumId) }
+        return added to msg.ifEmpty { if (added) "已加入云端收藏" else "已移出云端收藏" }
+    }
+
+    suspend fun createFavoriteFolder(name: String): String {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) throw JMAPIException("收藏夹名称不能为空")
+        val data = requestJson(
+            path = "/favorite_folder",
+            method = "POST",
+            formBody = mapOf("type" to "add", "folder_name" to trimmed),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val status = asString(data.opt("status")).lowercase()
+        val msg = asString(data.opt("msg")).trim()
+        if (status.isNotEmpty() && status != "ok" && status != "success") {
+            throw JMBusinessException(400, msg.ifEmpty { "新建收藏夹失败" })
+        }
+        return msg.ifEmpty { "已创建收藏夹「$trimmed」" }
+    }
+
+    suspend fun deleteFavoriteFolder(folderId: String): String {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val data = requestJson(
+            path = "/favorite_folder",
+            method = "POST",
+            formBody = mapOf("type" to "del", "folder_id" to folderId),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val status = asString(data.opt("status")).lowercase()
+        val msg = asString(data.opt("msg")).trim()
+        if (status.isNotEmpty() && status != "ok" && status != "success") {
+            throw JMBusinessException(400, msg.ifEmpty { "删除失败（请先清空该收藏夹）" })
+        }
+        return msg.ifEmpty { "已删除收藏夹" }
+    }
+
+    suspend fun moveFavoriteAlbum(albumId: String, folderId: String): String {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        if (folderId.isEmpty() || folderId == "0") throw JMAPIException("请选择一个自定义收藏夹")
+        val data = requestJson(
+            path = "/favorite_folder",
+            method = "POST",
+            formBody = mapOf("type" to "move", "folder_id" to folderId, "aid" to albumId),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val status = asString(data.opt("status")).lowercase()
+        val msg = asString(data.opt("msg")).trim()
+        if (status.isNotEmpty() && status != "ok" && status != "success") {
+            throw JMBusinessException(400, msg.ifEmpty { "移动收藏失败" })
+        }
+        return msg.ifEmpty { "已移入目标收藏夹" }
+    }
+
+    suspend fun likeAlbum(id: String): String {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val data = requestJson(
+            path = "/like",
+            method = "POST",
+            formBody = mapOf("id" to id),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val status = asString(data.opt("status")).lowercase()
+        val msg = asString(data.opt("msg")).trim()
+        if (status.isNotEmpty() && status != "ok" && status != "success") {
+            throw JMBusinessException(400, msg.ifEmpty { "点赞失败" })
+        }
+        lock.withLock { albumCache.remove(id) }
+        return msg.ifEmpty { "已点赞爱心" }
+    }
+
+    suspend fun dailyCheckin(userId: String): JMDailyCheckinResult {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        if (userId.isEmpty()) {
+            throw JMAPIException("AVS 单独登录缺少 UID，请使用账号密码登录以支持每日签到")
+        }
+        val dailyInfo = requestJson(
+            path = "/daily",
+            query = mapOf("user_id" to userId),
+            includeAuth = true
+        )
+        val dailyId = asString(dailyInfo.opt("daily_id")).trim()
+        if (dailyId.isEmpty()) throw JMAPIException("获取签到任务 ID 失败")
+        val res = requestJson(
+            path = "/daily_chk",
+            method = "POST",
+            formBody = mapOf("user_id" to userId, "daily_id" to dailyId),
+            includeAuth = true,
+            retryDomains = false
+        )
+        val msg = asString(res.opt("msg")).trim()
+        val status = asString(res.opt("status")).lowercase()
+        val already = msg.contains("已經簽到") || msg.contains("已经签到") || msg.contains("已簽到") || msg.contains("已签到")
+        if (already) {
+            return JMDailyCheckinResult(alreadyCheckedIn = true, message = msg.ifEmpty { "今天已经签到过了" })
+        }
+        val succeeded = msg.contains("Jcoin") || msg.contains("EXP") || msg.contains("成功") || status == "ok" || status == "success"
+        if (!succeeded) {
+            throw JMBusinessException(400, msg.ifEmpty { "签到失败，请稍后重试" })
+        }
+        return JMDailyCheckinResult(alreadyCheckedIn = false, message = msg.ifEmpty { "每日签到成功" })
+    }
+
+    suspend fun cloudWatchList(page: Int = 1): Pair<List<AlbumSummary>, Int> {
+        if (!hasAuth()) throw JMAuthRequiredException("请先登录禁漫账号")
+        val data = requestJson(
+            path = "/watch_list",
+            query = mapOf("page" to page.coerceAtLeast(1).toString()),
+            includeAuth = true
+        )
+        val items = parseSummaryList(data.opt("list") ?: data.opt("content"))
+        val total = asInt(data.opt("total"), items.size)
+        return items to total
+    }
+
+    /** 获取作品评论列表（GET /forum?mode=manhua&aid=<albumId>&page=<page>） */
+    suspend fun albumComments(albumId: String, page: Int = 1): JMForumPage {
+        val aid = albumId.trim()
+        if (aid.isEmpty()) return JMForumPage(emptyList(), 0, page.coerceAtLeast(1))
+        val data = requestJson(
+            path = "/forum",
+            query = mapOf(
+                "mode" to "manhua",
+                "aid" to aid,
+                "page" to page.coerceAtLeast(1).toString()
+            ),
+            includeAuth = true
+        )
+        val rawList = data.optJSONArray("list") ?: data.optJSONArray("content")
+        val comments = mutableListOf<JMForumComment>()
+        if (rawList != null) {
+            for (i in 0 until rawList.length()) {
+                val row = rawList.optJSONObject(i) ?: continue
+                val content = asString(row.opt("content")).trim()
+                if (content.isEmpty()) continue
+                val cid = asString(row.opt("CID"), asString(row.opt("id")))
+                val username = asString(row.opt("username"))
+                val nickname = asString(row.opt("nickname"), username).ifEmpty { "禁漫用户" }
+                comments.add(
+                    JMForumComment(
+                        id = cid.ifEmpty { "$aid-$page-${comments.size}" },
+                        username = username,
+                        nickname = nickname,
+                        avatar = asString(row.opt("photo")),
+                        content = content,
+                        addtime = asString(row.opt("addtime")),
+                        likes = asInt(row.opt("likes"))
+                    )
+                )
+            }
+        }
+        val total = asInt(data.opt("total"), comments.size)
+        return JMForumPage(comments, total, page.coerceAtLeast(1))
     }
 
     private suspend fun requestText(
@@ -366,22 +1015,25 @@ class JMAPIClient(
         query: Map<String, String> = emptyMap(),
         secret: String = JMCrypto.SCRAMBLE_TOKEN_SECRET
     ): String {
-        val domains = currentAPIDomains()
+        val domains = orderedAPIDomains().take(6)
         var lastError: Exception = JMAPIException("无可用域名")
         for (domain in domains) {
             try {
                 val ts = System.currentTimeMillis() / 1000L
-                val (token, tokenparam) = JMCrypto.tokenAndParam(ts, secret = secret)
+                val (token, tokenparam) = JMCrypto.tokenAndParam(ts, appVersion = activeAppVersion, secret = secret)
                 val url = buildUrl(domain, path, query)
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(url)
                     .header("user-agent", API_USER_AGENT)
                     .header("token", token)
                     .header("tokenparam", tokenparam)
-                    .build()
-                val res = client.newCall(req).awaitBytes()
+                authAVS?.takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Cookie", "AVS=$it") }
+                val res = client.newCall(reqBuilder.build()).awaitBytes()
                 if (!res.isSuccessful) throw JMAPIException("HTTP ${res.code}")
-                preferredAPIDomain = domain
+                lock.withLock {
+                    failedAPIDomains.remove(domain)
+                    if (domain != preferredAPIDomain) savePreferredAPIDomainLocked(domain)
+                }
                 return String(res.body, Charsets.UTF_8)
             } catch (e: CancellationException) {
                 throw e
@@ -951,29 +1603,53 @@ class JMAPIClient(
 
         val authors = asAuthorList(data.opt("author"))
         val tags = asStringArray(data.opt("tags"))
+        val works = asStringArray(data.opt("works"))
+        val actors = asStringArray(data.opt("actors"))
+        val relatedAlbums = parseSummaryList(data.opt("related_list"))
         val desc = asString(data.opt("description"))
         val pageCount = asInt(data.opt("total_photos"))
         val views = asString(data.opt("total_views"))
         val likes = asString(data.opt("likes"))
+        val commentCount = asInt(data.opt("comment_total"))
+        val isFavorite = asBool(data.opt("is_favorite"))
+        val isLiked = asBool(data.opt("liked"))
 
         val chapters = mutableListOf<ChapterItem>()
+        val seenChapterIds = HashSet<String>()
         val seriesArr = data.optJSONArray("series")
         if (seriesArr != null && seriesArr.length() > 0) {
             for (i in 0 until seriesArr.length()) {
                 val row = seriesArr.optJSONObject(i) ?: continue
                 val cid = asString(row.opt("id"))
-                val ctitle = asString(row.opt("name"))
-                if (cid.isNotEmpty()) {
-                    val nextIndex = chapters.size + 1
-                    chapters.add(ChapterItem(cid, ctitle.ifEmpty { "第 $nextIndex 话" }, nextIndex))
-                }
+                if (cid.isEmpty() || !seenChapterIds.add(cid)) continue
+                val ctitle = asString(row.opt("name")).trim()
+                val sortLabel = asString(row.opt("sort")).trim()
+                val nextIndex = chapters.size + 1
+                val fallbackTitle = if (sortLabel.isEmpty()) "第 $nextIndex 话" else "第 $sortLabel 话"
+                chapters.add(ChapterItem(cid, ctitle.ifEmpty { fallbackTitle }, nextIndex))
             }
         }
         if (chapters.isEmpty()) {
             chapters.add(ChapterItem(albumId, title, 1))
         }
 
-        val detail = AlbumDetail(albumId, title, authors, tags, desc, pageCount, views, likes, chapters)
+        val detail = AlbumDetail(
+            id = albumId,
+            title = title,
+            authors = authors,
+            tags = tags,
+            description = desc,
+            pageCount = pageCount,
+            views = views,
+            likes = likes,
+            chapters = chapters,
+            works = works,
+            actors = actors,
+            relatedAlbums = relatedAlbums,
+            commentCount = commentCount,
+            isFavorite = isFavorite,
+            isLiked = isLiked
+        )
         val box = CacheBox(detail, System.currentTimeMillis() + 1_800_000L)
         lock.withLock {
             if (albumCache.size >= 60) {
@@ -987,26 +1663,36 @@ class JMAPIClient(
         return detail
     }
 
-    suspend fun chapter(photoId: String): PhotoDetail {
+    suspend fun chapter(photoId: String): PhotoDetail = coroutineScope {
         val pid = photoId.trim()
         lock.withLock {
-            photoCache[pid]?.let { return it }
+            photoCache[pid]?.let { return@coroutineScope it }
         }
-        val data = requestJson(path = "/chapter", query = mapOf("id" to pid))
+        val chapterDeferred = async { requestJson(path = "/chapter", query = mapOf("id" to pid)) }
+        val scrambleDeferred = async { fetchScrambleId(pid) }
+        val data = chapterDeferred.await()
         val images = asStringArray(data.opt("images"))
+        if (images.isEmpty()) throw JMAPIException("未获取到章节图片，请重试")
         val title = asString(data.opt("name"))
-        val scrambleId = fetchScrambleId(pid)
+        val scrambleId = scrambleDeferred.await()
         val domain = currentImageDomains().firstOrNull() ?: DEFAULT_IMAGE_DOMAINS[0]
         val detail = PhotoDetail(pid, title, images, scrambleId, domain)
         lock.withLock {
+            if (photoCache.size >= 120) photoCache.clear()
             photoCache[pid] = detail
         }
-        return detail
+        detail
     }
 
     private suspend fun fetchScrambleId(photoId: String): Int {
         lock.withLock {
             scrambleCache[photoId]?.let { return it }
+            val known = serverScrambleId
+            if (known != null && System.currentTimeMillis() - serverScrambleIdFetchedAtMs < 21_600_000L) {
+                if (scrambleCache.size >= 200) scrambleCache.clear()
+                scrambleCache[photoId] = known
+                return known
+            }
         }
         val ts = System.currentTimeMillis() / 1000L
         val html = runCatching {
@@ -1028,11 +1714,15 @@ class JMAPIClient(
             val m = Regex("""var\s+scramble_id\s*=\s*(\d+);""").find(html)
             val parsed = m?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (parsed != null) {
-                lock.withLock { scrambleCache[photoId] = parsed }
+                lock.withLock {
+                    serverScrambleId = parsed
+                    serverScrambleIdFetchedAtMs = System.currentTimeMillis()
+                    if (scrambleCache.size >= 200) scrambleCache.clear()
+                    scrambleCache[photoId] = parsed
+                }
                 return parsed
             }
         }
-        lock.withLock { scrambleCache[photoId] = ImageDescrambler.SCRAMBLE_220980 }
         return ImageDescrambler.SCRAMBLE_220980
     }
 
@@ -1045,6 +1735,90 @@ class JMAPIClient(
             .header("X-Requested-With", "com.JMComic3.app")
             .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
             .build()
+    }
+
+    private suspend fun fetchImageWithFailover(
+        candidates: List<Pair<String, List<String>>>,
+        minBytes: Int
+    ): Pair<ByteArray, String> {
+        if (candidates.isEmpty()) throw JMAPIException("没有可用的图片线路")
+        var lastError: Throwable = JMAPIException("图片加载失败")
+        val batchSize = 2
+        for (start in candidates.indices step batchSize) {
+            val slice = candidates.subList(start, minOf(start + batchSize, candidates.size))
+            try {
+                return raceImages(slice, minBytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        throw (lastError as? Exception) ?: JMAPIException(lastError.message ?: "图片加载失败")
+    }
+
+    private suspend fun raceImages(
+        candidates: List<Pair<String, List<String>>>,
+        minBytes: Int
+    ): Pair<ByteArray, String> = coroutineScope {
+        val winner = CompletableDeferred<Pair<ByteArray, String>>()
+        val errLock = Mutex()
+        var lastError: Throwable = JMAPIException("图片加载失败")
+        var remaining = candidates.size
+
+        val jobs = candidates.mapIndexed { idx, (domain, urls) ->
+            async(Dispatchers.IO) {
+                if (idx > 0) delay(idx * 750L)
+                if (winner.isCompleted) return@async
+                var domainErr: Throwable = JMAPIException("图片加载失败")
+                var hitNotFound = false
+                for ((uIdx, url) in urls.withIndex()) {
+                    if (winner.isCompleted) return@async
+                    try {
+                        val res = client.newCall(makeImageRequest(url)).awaitBytes()
+                        if (res.isSuccessful && res.body.size > minBytes && OfflineExportHelper.isValidImageBytes(res.body)) {
+                            winner.complete(res.body to domain)
+                            return@async
+                        }
+                        if (res.code == 404 && uIdx + 1 < urls.size) {
+                            continue
+                        }
+                        hitNotFound = (res.code == 404)
+                        domainErr = JMAPIException(if (res.isSuccessful) "线路返回了无效图片" else "HTTP ${res.code}")
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        domainErr = e
+                        break
+                    }
+                }
+                if (!hitNotFound) {
+                    lock.withLock { failedImageDomains[domain] = System.currentTimeMillis() + DOMAIN_COOLDOWN_MS }
+                }
+                val allDone = errLock.withLock {
+                    lastError = domainErr
+                    remaining--
+                    remaining <= 0
+                }
+                if (allDone && !winner.isCompleted) {
+                    winner.completeExceptionally(lastError)
+                }
+            }
+        }
+
+        try {
+            val (data, winDomain) = winner.await()
+            jobs.forEach { it.cancel() }
+            lock.withLock {
+                failedImageDomains.remove(winDomain)
+                if (winDomain != preferredImageDomain) savePreferredImageDomainLocked(winDomain)
+            }
+            data to winDomain
+        } catch (e: Throwable) {
+            jobs.forEach { it.cancel() }
+            throw e
+        }
     }
 
     suspend fun loadCoverBitmap(albumId: String): Bitmap? {
@@ -1061,9 +1835,17 @@ class JMAPIClient(
 
     suspend fun fetchCoverData(albumId: String): ByteArray {
         val cachedFile = File(coverCacheDir, "$albumId.jpg")
-        if (cachedFile.exists() && cachedFile.length() > 1024L) {
-            return withContext(Dispatchers.IO) { cachedFile.readBytes() }
+        val cached = withContext(Dispatchers.IO) {
+            if (cachedFile.exists()) {
+                if (OfflineExportHelper.isValidImageFile(cachedFile)) {
+                    runCatching { cachedFile.readBytes() }.getOrNull()
+                } else {
+                    runCatching { cachedFile.delete() }
+                    null
+                }
+            } else null
         }
+        if (cached != null) return cached
 
         val (deferred, isOwner) = lock.withLock {
             val existing = inFlightCovers[albumId]
@@ -1091,30 +1873,22 @@ class JMAPIClient(
     }
 
     private suspend fun performFetchCover(albumId: String, cachedFile: File): ByteArray {
-        val domains = currentImageDomains()
-        var lastError: Exception = JMAPIException("封面加载失败")
-        for (domain in domains) {
-            for (suffix in listOf("_3x4", "")) {
-                try {
-                    val req = makeImageRequest("https://$domain/media/albums/$albumId$suffix.jpg")
-                    val res = client.newCall(req).awaitBytes()
-                    if (res.isSuccessful && res.body.size > 2048) {
-                        preferredImageDomain = domain
-                        withContext(Dispatchers.IO) {
-                            runCatching { cachedFile.writeBytes(res.body) }
-                        }
-                        return res.body
-                    } else {
-                        lastError = JMAPIException("HTTP ${res.code}")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                }
+        val candidates = orderedImageDomains().map { domain ->
+            domain to listOf(
+                "https://$domain/media/albums/${albumId}_3x4.jpg",
+                "https://$domain/media/albums/$albumId.jpg"
+            )
+        }
+        val (data, _) = fetchImageWithFailover(candidates, minBytes = 32)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(coverCacheDir, "$albumId.jpg.tmp")
+                tmp.writeBytes(data)
+                if (cachedFile.exists()) cachedFile.delete()
+                tmp.renameTo(cachedFile)
             }
         }
-        throw lastError
+        return data
     }
 
     suspend fun fetchPageData(
@@ -1128,8 +1902,18 @@ class JMAPIClient(
         val cachedFile = File(chapterDir, "$safeName.decoded.jpg")
         if (forceRefresh) {
             withContext(Dispatchers.IO) { runCatching { cachedFile.delete() } }
-        } else if (cachedFile.exists() && cachedFile.length() > 1024L) {
-            return withContext(Dispatchers.IO) { cachedFile.readBytes() }
+        } else {
+            val cached = withContext(Dispatchers.IO) {
+                if (cachedFile.exists()) {
+                    if (OfflineExportHelper.isValidImageFile(cachedFile)) {
+                        runCatching { cachedFile.readBytes() }.getOrNull()
+                    } else {
+                        runCatching { cachedFile.delete() }
+                        null
+                    }
+                } else null
+            }
+            if (cached != null) return cached
         }
 
         val key = "$photoId/$imageName"
@@ -1159,35 +1943,25 @@ class JMAPIClient(
         scrambleId: Int,
         cachedFile: File
     ): ByteArray {
-        val domains = currentImageDomains()
-        var lastError: Exception = JMAPIException("页图加载失败")
         val encodedName = imageName.split("/").joinToString("/") { part ->
             URLEncoder.encode(part, "UTF-8").replace("+", "%20")
         }
-
-        for (domain in domains) {
-            try {
-                val req = makeImageRequest("https://$domain/media/photos/$photoId/$encodedName")
-                val res = client.newCall(req).awaitBytes()
-                if (res.isSuccessful && res.body.size > 512) {
-                    preferredImageDomain = domain
-                    val decoded = withContext(Dispatchers.Default) {
-                        ImageDescrambler.descramble(res.body, photoId, scrambleId, imageName)
-                    }
-                    withContext(Dispatchers.IO) {
-                        runCatching { cachedFile.writeBytes(decoded) }
-                    }
-                    return decoded
-                } else {
-                    lastError = JMAPIException("HTTP ${res.code}")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
+        val candidates = orderedImageDomains().map { domain ->
+            domain to listOf("https://$domain/media/photos/$photoId/$encodedName")
+        }
+        val (rawBytes, _) = fetchImageWithFailover(candidates, minBytes = 32)
+        val decoded = withContext(Dispatchers.Default) {
+            ImageDescrambler.descramble(rawBytes, photoId, scrambleId, imageName)
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(cachedFile.parentFile, "${cachedFile.name}.tmp")
+                tmp.writeBytes(decoded)
+                if (cachedFile.exists()) cachedFile.delete()
+                tmp.renameTo(cachedFile)
             }
         }
-        throw lastError
+        return decoded
     }
 
     private suspend fun Call.awaitBytes(): HttpResult = suspendCancellableCoroutine { cont ->
@@ -1201,8 +1975,9 @@ class JMAPIClient(
                 try {
                     response.use { resp ->
                         val bytes = resp.body?.bytes() ?: ByteArray(0)
+                        val cookies = resp.headers("Set-Cookie")
                         if (cont.isActive) {
-                            cont.resume(HttpResult(resp.code, resp.isSuccessful, bytes))
+                            cont.resume(HttpResult(resp.code, resp.isSuccessful, bytes, cookies))
                         }
                     }
                 } catch (t: Throwable) {

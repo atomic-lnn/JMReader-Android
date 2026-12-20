@@ -56,6 +56,7 @@ import com.jmreader.android.core.DomainProbeResult
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.ThemePreference
 import com.jmreader.android.ui.ScrollPositionHolder
+import com.jmreader.android.ui.components.LoginDialog
 import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
 import com.jmreader.android.ui.theme.formatBytes
@@ -82,14 +83,18 @@ fun SettingsScreen(
     val listState = rememberRestorableLazyListState(scrollHolder)
 
     val settings by store.settings.collectAsState()
+    val userProfile by store.userProfile.collectAsState()
     val cacheSize by store.cacheSizeBytes.collectAsState()
     val cacheCount by store.cacheFileCount.collectAsState()
     val lastRefreshMs by store.lastDomainRefreshMs.collectAsState()
 
     var alertMsg by remember { mutableStateOf<String?>(null) }
+    var showLoginDialog by remember { mutableStateOf(false) }
     var showProbeDialog by remember { mutableStateOf(false) }
     var showDomainEditor by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isCheckingIn by remember { mutableStateOf(false) }
+    var isSyncingSetting by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -141,6 +146,17 @@ fun SettingsScreen(
             title = { Text("提示") },
             text = { Text(alertMsg ?: "") },
             confirmButton = { TextButton(onClick = { alertMsg = null }) { Text("好") } }
+        )
+    }
+
+    if (showLoginDialog) {
+        LoginDialog(
+            store = store,
+            onDismiss = { showLoginDialog = false },
+            onSuccess = {
+                showLoginDialog = false
+                Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
+            }
         )
     }
 
@@ -201,6 +217,107 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Official JM Account Card
+            item {
+                SettingsGroupCard(title = "禁漫官方账号") {
+                    val profile = userProfile
+                    if (profile == null) {
+                        SettingsRowButton(
+                            title = "登录禁漫账号",
+                            subtitle = "解锁仅登录可见作品、云端收藏夹、云观看记录与每日签到",
+                            onClick = { showLoginDialog = true }
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = profile.displayName,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = jm.text
+                                    )
+                                    val meta = buildString {
+                                        if (profile.level > 0) append("Lv.${profile.level} ")
+                                        if (profile.levelName.isNotBlank()) append(profile.levelName)
+                                        if (!profile.isAVSOnly) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("J币 ${profile.coin}")
+                                        }
+                                        if (profile.albumFavoritesMax > 0) {
+                                            append(" · 收藏 ${profile.albumFavorites}/${profile.albumFavoritesMax}")
+                                        } else if (profile.albumFavorites > 0) {
+                                            append(" · 云收藏 ${profile.albumFavorites}")
+                                        }
+                                    }
+                                    if (meta.isNotEmpty()) {
+                                        Text(meta, fontSize = 12.sp, color = jm.textDim)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!profile.isAVSOnly && profile.uid.isNotBlank()) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = jm.accent,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(enabled = !isCheckingIn) {
+                                                isCheckingIn = true
+                                                scope.launch {
+                                                    runCatching { store.dailyCheckin() }
+                                                        .onSuccess { res ->
+                                                            isCheckingIn = false
+                                                            alertMsg = res.message
+                                                        }
+                                                        .onFailure { err ->
+                                                            isCheckingIn = false
+                                                            alertMsg = "签到失败：${err.message}"
+                                                        }
+                                                }
+                                            }
+                                    ) {
+                                        Text(
+                                            text = if (isCheckingIn) "签到中…" else "每日签到",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = jm.accentForeground,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = jm.card,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            scope.launch {
+                                                store.logout()
+                                                Toast.makeText(context, "已退出禁漫账号", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = "退出登录",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = jm.text,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Appearance
             item {
                 SettingsGroupCard(title = "外观主题") {
@@ -256,6 +373,25 @@ fun SettingsScreen(
                                     "已获取 ${domains.size} 个动态 API 域名：\n${domains.joinToString("\n")}"
                                 } else {
                                     "动态域名刷新失败，请检查网络连接或开启代理后重试。"
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = jm.stroke)
+                    SettingsRowButton(
+                        title = if (isSyncingSetting) "正在同步官方配置…" else "同步官方协议配置 (/setting)",
+                        subtitle = "当前协议版本 v${store.api.activeAppVersion} · 自动获取官方图床与切片参数",
+                        onClick = {
+                            if (isSyncingSetting) return@SettingsRowButton
+                            isSyncingSetting = true
+                            scope.launch {
+                                val res = store.syncServerSettingIfNeeded(force = true)
+                                isSyncingSetting = false
+                                alertMsg = if (res != null) {
+                                    "同步成功：\n协议版本：${res.appVersion}\n官方图床：${res.imageHosts.ifEmpty { listOf("使用内置") }.joinToString(", ")}" +
+                                        (res.scrambleId?.let { "\nScramble ID：$it" } ?: "")
+                                } else {
+                                    "同步 /setting 失败，请检查网络连接或先测速选线。"
                                 }
                             }
                         }

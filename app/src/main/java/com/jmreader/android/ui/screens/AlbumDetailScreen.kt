@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,8 +31,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -67,10 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jmreader.android.core.AlbumDetail
 import com.jmreader.android.core.ChineseTextHelper
+import com.jmreader.android.core.JMForumComment
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.core.SearchScope
 import com.jmreader.android.ui.AlbumDetailRouteState
+import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.CoverImageView
 import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
@@ -84,6 +92,7 @@ fun AlbumDetailScreen(
     store: LocalStore,
     state: AlbumDetailRouteState,
     onBack: () -> Unit,
+    onOpenAlbum: (String) -> Unit = {},
     onOpenSearch: (String, SearchScope) -> Unit,
     onOpenReader: (ReaderLaunchConfig) -> Unit
 ) {
@@ -92,7 +101,9 @@ fun AlbumDetailScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    val userProfile by store.userProfile.collectAsState()
     val favorites by store.favorites.collectAsState()
+    val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
     val favoriteAuthors by store.favoriteAuthors.collectAsState()
     val favoriteAuthorNames = remember(favoriteAuthors) { favoriteAuthors.map { it.name }.toSet() }
     val history by store.history.collectAsState()
@@ -104,7 +115,35 @@ fun AlbumDetailScreen(
     var selectingChapters by remember { mutableStateOf(false) }
     var selectedChapterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMenu by remember { mutableStateOf(false) }
+    var isCloudActionBusy by remember { mutableStateOf(false) }
+    var showComments by remember { mutableStateOf(false) }
+    var comments by remember { mutableStateOf<List<JMForumComment>>(emptyList()) }
+    var commentsPage by remember { mutableStateOf(0) }
+    var commentsTotal by remember { mutableStateOf(0) }
+    var isLoadingComments by remember { mutableStateOf(false) }
+    var commentsError by remember { mutableStateOf<String?>(null) }
     val listState = rememberRestorableLazyListState(state.scroll)
+
+    fun loadComments(reset: Boolean) {
+        if (isLoadingComments) return
+        val nextPage = if (reset) 1 else commentsPage + 1
+        isLoadingComments = true
+        commentsError = null
+        scope.launch {
+            runCatching { store.api.albumComments(albumId, page = nextPage) }
+                .onSuccess { res ->
+                    comments = if (reset) res.items else comments + res.items.filter { c -> comments.none { it.id == c.id } }
+                    commentsPage = res.page
+                    commentsTotal = maxOf(res.total, comments.size)
+                    isLoadingComments = false
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    commentsError = err.message ?: "评论加载失败"
+                    isLoadingComments = false
+                }
+        }
+    }
 
     fun copyAlbumId(id: String) {
         clipboard.setText(AnnotatedString(id))
@@ -384,17 +423,113 @@ fun AlbumDetailScreen(
                                         }
                                     }
                                 }
+
+                                if (userProfile != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (cur.isFavorite) jm.accent else jm.card,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable(enabled = !isCloudActionBusy) {
+                                                    isCloudActionBusy = true
+                                                    scope.launch {
+                                                        runCatching { store.api.toggleCloudFavorite(cur.id) }
+                                                            .onSuccess { (added, msg) ->
+                                                                state.detail = state.detail?.copy(isFavorite = added)
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                isCloudActionBusy = false
+                                                            }
+                                                            .onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "云端收藏失败", Toast.LENGTH_SHORT).show()
+                                                                isCloudActionBusy = false
+                                                            }
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (cur.isFavorite) Icons.Rounded.CloudDone else Icons.Rounded.Cloud,
+                                                    contentDescription = null,
+                                                    tint = if (cur.isFavorite) jm.accentForeground else jm.text,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (cur.isFavorite) "已云收藏" else "云端收藏",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (cur.isFavorite) jm.accentForeground else jm.text
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (cur.isLiked) jm.accent else jm.card,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable(enabled = !isCloudActionBusy && !cur.isLiked) {
+                                                    isCloudActionBusy = true
+                                                    scope.launch {
+                                                        runCatching { store.api.likeAlbum(cur.id) }
+                                                            .onSuccess { msg ->
+                                                                state.detail = state.detail?.copy(isLiked = true)
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                isCloudActionBusy = false
+                                                            }
+                                                            .onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
+                                                                isCloudActionBusy = false
+                                                            }
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (cur.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                    contentDescription = null,
+                                                    tint = if (cur.isLiked) jm.accentForeground else jm.text,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (cur.isLiked) "已点赞" else "点爱心",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (cur.isLiked) jm.accentForeground else jm.text
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Tags
-                    if (cur.tags.isNotEmpty()) {
+                    // Works, Actors & Tags
+                    if (cur.works.isNotEmpty() || cur.actors.isNotEmpty() || cur.tags.isNotEmpty()) {
                         item {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                cur.works.forEach { w ->
+                                    FilterChipPill(label = "作品:$w", selected = false) {
+                                        onOpenSearch(w, SearchScope.WORK)
+                                    }
+                                }
+                                cur.actors.forEach { a ->
+                                    FilterChipPill(label = "人物:$a", selected = false) {
+                                        onOpenSearch(a, SearchScope.ACTOR)
+                                    }
+                                }
                                 cur.tags.forEach { tag ->
                                     FilterChipPill(label = "#$tag", selected = false) {
                                         onOpenSearch(tag, SearchScope.TAG)
@@ -536,6 +671,137 @@ fun AlbumDetailScreen(
                                         fontSize = 11.5.sp,
                                         color = jm.textDim
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // Related Albums
+                    if (cur.relatedAlbums.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "相关推荐",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = jm.text
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(cur.relatedAlbums, key = { "rel-${it.id}" }) { rel ->
+                                        Box(modifier = Modifier.width(108.dp)) {
+                                            AlbumGridCard(
+                                                album = rel,
+                                                isFavorite = favoriteIds.contains(rel.id),
+                                                store = store,
+                                                onClick = { onOpenAlbum(rel.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Comments Section (/forum)
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = jm.surface,
+                            border = BorderStroke(0.6.dp, jm.stroke),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showComments = !showComments
+                                            if (showComments && comments.isEmpty() && !isLoadingComments) {
+                                                loadComments(reset = true)
+                                            }
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val countHint = maxOf(cur.commentCount, commentsTotal)
+                                    Text(
+                                        text = if (countHint > 0) "评论区（$countHint 条）" else "评论区",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = jm.text,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (showComments) "收起" else "展开查看",
+                                        fontSize = 12.sp,
+                                        color = jm.textDim
+                                    )
+                                }
+
+                                if (showComments) {
+                                    when {
+                                        isLoadingComments && comments.isEmpty() -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 16.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                        commentsError != null && comments.isEmpty() -> {
+                                            Text(
+                                                text = commentsError!!,
+                                                fontSize = 12.sp,
+                                                color = jm.textDim
+                                            )
+                                        }
+                                        comments.isEmpty() -> {
+                                            Text("暂无评论", fontSize = 12.5.sp, color = jm.textDim)
+                                        }
+                                        else -> {
+                                            comments.forEachIndexed { idx, c ->
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = c.nickname,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = jm.text,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        if (c.addtime.isNotBlank()) {
+                                                            Text(c.addtime, fontSize = 11.sp, color = jm.textDim)
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = c.content,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 18.sp,
+                                                        color = jm.text
+                                                    )
+                                                }
+                                                if (idx < comments.lastIndex) {
+                                                    HorizontalDivider(color = jm.stroke)
+                                                }
+                                            }
+                                            if (comments.size < commentsTotal && !isLoadingComments) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(CircleShape)
+                                                        .clickable { loadComments(reset = false) }
+                                                        .padding(vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text("加载更多评论", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = jm.text)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

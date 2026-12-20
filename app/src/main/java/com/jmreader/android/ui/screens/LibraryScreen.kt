@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,11 +40,13 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,12 +75,15 @@ import com.jmreader.android.core.AlbumSummary
 import com.jmreader.android.core.ChineseTextHelper
 import com.jmreader.android.core.DownloadTaskState
 import com.jmreader.android.core.DownloadedAlbum
+import com.jmreader.android.core.JMFavoriteFolder
+import com.jmreader.android.core.JMFavoriteOrder
 import com.jmreader.android.core.LocalStore
 import com.jmreader.android.core.OfflineExportHelper
 import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.ui.LibraryRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.CoverImageView
+import com.jmreader.android.ui.components.LoginDialog
 import com.jmreader.android.ui.rememberRestorableLazyGridState
 import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
@@ -96,18 +104,77 @@ fun LibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val userProfile by store.userProfile.collectAsState()
     val favorites by store.favorites.collectAsState()
+    val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
     val favoriteAuthors by store.favoriteAuthors.collectAsState()
     val history by store.history.collectAsState()
     val downloads by store.downloadedAlbums.collectAsState()
     val activeDownloads by store.activeDownloads.collectAsState()
 
     var dialogMessage by remember { mutableStateOf<String?>(null) }
+    var showLoginDialog by remember { mutableStateOf(false) }
+
+    // 云端分页状态
+    var cloudSubMode by remember { mutableIntStateOf(0) } // 0 = 云收藏, 1 = 云观看
+    var cloudFolders by remember { mutableStateOf(listOf(JMFavoriteFolder("0", "全部收藏"))) }
+    var selectedFolderId by remember { mutableStateOf("0") }
+    var cloudOrder by remember { mutableStateOf(JMFavoriteOrder.FAVORITE_TIME) }
+    var cloudItems by remember { mutableStateOf<List<AlbumSummary>>(emptyList()) }
+    var cloudPage by remember { mutableIntStateOf(1) }
+    var cloudTotal by remember { mutableIntStateOf(0) }
+    var cloudLoading by remember { mutableStateOf(false) }
+    var cloudError by remember { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
 
     val favGridState = rememberRestorableLazyGridState(state.favScroll)
     val authorListState = rememberRestorableLazyListState(state.authorScroll)
     val histListState = rememberRestorableLazyListState(state.histScroll)
     val dlListState = rememberRestorableLazyListState(state.dlScroll)
+    val cloudGridState = rememberRestorableLazyGridState(state.cloudScroll)
+
+    fun loadCloud(reset: Boolean) {
+        if (userProfile == null) return
+        if (cloudLoading && !reset) return
+        val targetPage = if (reset) 1 else cloudPage + 1
+        cloudLoading = true
+        cloudError = null
+        if (reset) {
+            cloudItems = emptyList()
+            cloudPage = 1
+        }
+        scope.launch {
+            runCatching {
+                if (cloudSubMode == 0) {
+                    val res = store.api.favoriteFolder(
+                        page = targetPage,
+                        folderId = selectedFolderId,
+                        order = cloudOrder
+                    )
+                    Triple(res.items, res.total, res.folders)
+                } else {
+                    val (list, total) = store.api.cloudWatchList(page = targetPage)
+                    Triple(list, total, null)
+                }
+            }.onSuccess { (items, total, folders) ->
+                if (folders != null) cloudFolders = folders
+                cloudItems = if (reset) items else cloudItems + items.filter { it.id !in cloudItems.map { c -> c.id } }
+                cloudPage = targetPage
+                cloudTotal = maxOf(total, cloudItems.size)
+                cloudLoading = false
+            }.onFailure { err ->
+                cloudError = err.message ?: "云端数据加载失败"
+                cloudLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(state.subTab, userProfile, cloudSubMode, selectedFolderId, cloudOrder) {
+        if (state.subTab == 4 && userProfile != null) {
+            loadCloud(reset = true)
+        }
+    }
 
     val filteredFavs = remember(favorites, state.filterQuery) {
         if (state.filterQuery.isBlank()) favorites else favorites.filter {
@@ -128,6 +195,52 @@ fun LibraryScreen(
         if (state.filterQuery.isBlank()) downloads else downloads.filter {
             ChineseTextHelper.matches("${it.title} ${it.id}", state.filterQuery)
         }
+    }
+
+    if (showLoginDialog) {
+        LoginDialog(
+            store = store,
+            onDismiss = { showLoginDialog = false },
+            onSuccess = {
+                showLoginDialog = false
+                Toast.makeText(context, "登录成功", Toast.LENGTH_SHORT).show()
+                if (state.subTab == 4) loadCloud(reset = true)
+            }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("新建云端收藏夹") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("收藏夹名称") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = newFolderName.trim()
+                    if (name.isEmpty()) return@TextButton
+                    showCreateFolderDialog = false
+                    newFolderName = ""
+                    scope.launch {
+                        runCatching { store.api.createFavoriteFolder(name) }
+                            .onSuccess { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                loadCloud(reset = true)
+                            }
+                            .onFailure { err -> dialogMessage = err.message ?: "创建失败" }
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("取消") }
+            }
+        )
     }
 
     if (dialogMessage != null) {
@@ -221,7 +334,8 @@ fun LibraryScreen(
                     "收藏(${favorites.size})",
                     "作者(${favoriteAuthors.size})",
                     "历史(${history.size})",
-                    "离线(${downloads.size})"
+                    "离线(${downloads.size})",
+                    "云端"
                 ).forEachIndexed { idx, label ->
                     val selected = idx == state.subTab
                     Box(
@@ -474,6 +588,16 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             if (task.status == DownloadTaskState.Status.RUNNING) {
+                                                TextButton(onClick = { store.pauseDownload(task.id) }) {
+                                                    Text("暂停", fontSize = 12.sp)
+                                                }
+                                                TextButton(onClick = { store.cancelDownload(task.id) }) {
+                                                    Text("取消", fontSize = 12.sp)
+                                                }
+                                            } else if (task.status == DownloadTaskState.Status.PAUSED || task.status == DownloadTaskState.Status.FAILED) {
+                                                TextButton(onClick = { store.resumeDownload(task.id) }) {
+                                                    Text("继续", fontSize = 12.sp)
+                                                }
                                                 TextButton(onClick = { store.cancelDownload(task.id) }) {
                                                     Text("取消", fontSize = 12.sp)
                                                 }
@@ -491,6 +615,8 @@ fun LibraryScreen(
                                         val statusLabel = when (task.status) {
                                             DownloadTaskState.Status.RUNNING ->
                                                 "第 ${task.chapterIndex}/${task.chapterTotal} 话 · ${task.donePages}/${task.totalPages} 页"
+                                            DownloadTaskState.Status.PAUSED ->
+                                                "已暂停 · ${task.donePages}/${task.totalPages} 页"
                                             DownloadTaskState.Status.DONE ->
                                                 "已完成（共 ${task.donePages} 页，失败 ${task.failedPages}）"
                                             DownloadTaskState.Status.FAILED ->
@@ -554,6 +680,135 @@ fun LibraryScreen(
                                 },
                                 onDelete = { store.deleteDownloadedAlbum(local.id) }
                             )
+                        }
+                    }
+                }
+            }
+            4 -> {
+                if (userProfile == null) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Text("登录禁漫账号后可查看云端收藏夹与云观看记录", fontSize = 14.sp, color = jm.textDim)
+                            Surface(
+                                shape = CircleShape,
+                                color = jm.accent,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { showLoginDialog = true }
+                            ) {
+                                Text(
+                                    text = "立即登录",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = jm.accentForeground,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // 云收藏 / 云观看 切换 + 同步按钮
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChipPill("云收藏", selected = cloudSubMode == 0) { cloudSubMode = 0 }
+                            FilterChipPill("云观看", selected = cloudSubMode == 1) { cloudSubMode = 1 }
+                            if (cloudSubMode == 0) {
+                                JMFavoriteOrder.entries.forEach { ord ->
+                                    FilterChipPill(ord.title, selected = cloudOrder == ord) { cloudOrder = ord }
+                                }
+                                FilterChipPill("+ 新建夹", selected = false) { showCreateFolderDialog = true }
+                                if (cloudItems.isNotEmpty()) {
+                                    FilterChipPill("同步到本地", selected = false) {
+                                        val added = store.syncCloudFavoritesToLocal(cloudItems)
+                                        Toast.makeText(
+                                            context,
+                                            if (added > 0) "已将 $added 部新作品同步到本地书架" else "当前列表作品均已在本地书架中",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+
+                        if (cloudSubMode == 0 && cloudFolders.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                cloudFolders.forEach { folder ->
+                                    FilterChipPill(
+                                        label = folder.name,
+                                        selected = selectedFolderId == folder.id
+                                    ) {
+                                        selectedFolderId = folder.id
+                                    }
+                                }
+                            }
+                        }
+
+                        when {
+                            cloudLoading && cloudItems.isEmpty() -> LoadingStateView("正在同步云端数据…")
+                            cloudError != null && cloudItems.isEmpty() -> ErrorStateView(cloudError!!) {
+                                loadCloud(reset = true)
+                            }
+                            cloudItems.isEmpty() -> EmptyLibraryView(if (cloudSubMode == 0) "该收藏夹暂无作品" else "暂无云端观看记录")
+                            else -> {
+                                LazyVerticalGrid(
+                                    state = cloudGridState,
+                                    columns = GridCells.Fixed(3),
+                                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    items(cloudItems, key = { "cloud-${it.id}" }) { item ->
+                                        AlbumGridCard(
+                                            album = item,
+                                            isFavorite = favoriteIds.contains(item.id),
+                                            store = store,
+                                            onClick = { onOpenAlbum(item.id) }
+                                        )
+                                    }
+                                    if (cloudLoading) {
+                                        item(span = { GridItemSpan(3) }) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 14.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                    } else if (cloudItems.size < cloudTotal || cloudItems.size % 20 == 0) {
+                                        item(span = { GridItemSpan(3) }) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                FilterChipPill("加载下一页（第 ${cloudPage + 1} 页）", selected = false) {
+                                                    loadCloud(reset = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

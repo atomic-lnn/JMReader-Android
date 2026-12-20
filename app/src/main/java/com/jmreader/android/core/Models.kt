@@ -220,8 +220,148 @@ data class AlbumDetail(
     val pageCount: Int,
     val views: String,
     val likes: String,
-    val chapters: List<ChapterItem>
+    val chapters: List<ChapterItem>,
+    val works: List<String> = emptyList(),
+    val actors: List<String> = emptyList(),
+    val relatedAlbums: List<AlbumSummary> = emptyList(),
+    val commentCount: Int = 0,
+    val isFavorite: Boolean = false,
+    val isLiked: Boolean = false
 )
+
+data class JMServerSetting(
+    val appVersion: String,
+    val imageHosts: List<String>,
+    val scrambleId: Int?
+)
+
+data class JMForumComment(
+    val id: String,
+    val username: String,
+    val nickname: String,
+    val avatar: String,
+    val content: String,
+    val addtime: String,
+    val likes: Int
+)
+
+data class JMForumPage(
+    val items: List<JMForumComment>,
+    val total: Int,
+    val page: Int
+)
+
+data class JMUserProfile(
+    val uid: String,
+    val username: String,
+    val nickname: String,
+    val email: String,
+    val photo: String,
+    val level: Int,
+    val levelName: String,
+    val coin: Int,
+    val exp: String,
+    val nextLevelExp: Int,
+    val expPercent: Int,
+    val albumFavorites: Int,
+    val albumFavoritesMax: Int,
+    val loggedInAt: Double,
+    val isAVSOnly: Boolean
+) {
+    val displayName: String
+        get() = nickname.trim().ifEmpty { username }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("uid", uid)
+        put("username", username)
+        put("nickname", nickname)
+        put("email", email)
+        put("photo", photo)
+        put("level", level)
+        put("levelName", levelName)
+        put("coin", coin)
+        put("exp", exp)
+        put("nextLevelExp", nextLevelExp)
+        put("expPercent", expPercent)
+        put("albumFavorites", albumFavorites)
+        put("albumFavoritesMax", albumFavoritesMax)
+        put("loggedInAt", loggedInAt)
+        put("isAVSOnly", isAVSOnly)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): JMUserProfile? {
+            if (obj == null) return null
+            val username = obj.optString("username", "").trim()
+            if (username.isEmpty() && obj.optString("uid", "").isEmpty()) return null
+            return JMUserProfile(
+                uid = obj.optString("uid", ""),
+                username = username,
+                nickname = obj.optString("nickname", ""),
+                email = obj.optString("email", ""),
+                photo = obj.optString("photo", ""),
+                level = obj.optInt("level", 1),
+                levelName = obj.optString("levelName", ""),
+                coin = obj.optInt("coin", 0),
+                exp = obj.optString("exp", ""),
+                nextLevelExp = obj.optInt("nextLevelExp", 0),
+                expPercent = obj.optInt("expPercent", 0),
+                albumFavorites = obj.optInt("albumFavorites", 0),
+                albumFavoritesMax = obj.optInt("albumFavoritesMax", 0),
+                loggedInAt = obj.optDouble("loggedInAt", 0.0),
+                isAVSOnly = obj.optBoolean("isAVSOnly", false)
+            )
+        }
+    }
+}
+
+data class JMFavoriteFolder(
+    val id: String,
+    val name: String
+)
+
+data class JMFavoritePage(
+    val items: List<AlbumSummary>,
+    val folders: List<JMFavoriteFolder>,
+    val total: Int,
+    val page: Int
+)
+
+enum class JMFavoriteOrder(val rawValue: String, val title: String) {
+    FAVORITE_TIME("mr", "按收藏时间"),
+    UPDATE_TIME("mp", "按更新时间")
+}
+
+data class JMDailyCheckinResult(
+    val alreadyCheckedIn: Boolean,
+    val message: String
+)
+
+data class BookDisplay(
+    val mode: ReaderMode,
+    val scale: ImageScaleMode,
+    val spacing: PageSpacingMode,
+    val width: Int
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("mode", mode.rawValue)
+        put("scale", scale.rawValue)
+        put("spacing", spacing.rawValue)
+        put("width", width)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): BookDisplay? {
+            if (obj == null) return null
+            return BookDisplay(
+                mode = ReaderMode.fromRaw(obj.optString("mode", ReaderMode.SCROLL.rawValue)),
+                scale = ImageScaleMode.fromRaw(obj.optString("scale", ImageScaleMode.FIT_WIDTH.rawValue)),
+                spacing = PageSpacingMode.fromRaw(obj.optString("spacing", PageSpacingMode.SEAMLESS.rawValue)),
+                width = obj.optInt("width", 100).coerceIn(60, 100)
+            )
+        }
+    }
+}
 
 data class PhotoDetail(
     val id: String,
@@ -330,16 +470,37 @@ data class DownloadedChapter(
     val id: String,
     val title: String,
     val index: Int,
-    val files: List<String>
+    val files: List<String>,
+    val expectedCount: Int? = null
 ) {
+    fun normalized(remoteCount: Int? = null): DownloadedChapter {
+        if (remoteCount == null && expectedCount == files.size) return this
+        val first = files.firstOrNull() ?: return this
+        val slash = first.lastIndexOf('/')
+        if (slash <= 0) return this
+        val last = files.mapNotNull { path ->
+            path.substringAfterLast('/').substringBefore('.').toIntOrNull()
+        }.maxOrNull() ?: 0
+        val count = maxOf(files.size, last, remoteCount ?: expectedCount ?: 0)
+        if (count <= 0 || count > 100_000) return this
+        return copy(
+            files = paths(first.substring(0, slash), count),
+            expectedCount = remoteCount ?: expectedCount
+        )
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("title", title)
         put("index", index)
         put("files", JSONArray(files))
+        if (expectedCount != null) put("expectedCount", expectedCount)
     }
 
     companion object {
+        fun paths(folder: String, count: Int): List<String> =
+            (0 until count).map { "$folder/%04d.jpg".format(it + 1) }
+
         fun fromJson(obj: JSONObject): DownloadedChapter {
             val arr = obj.optJSONArray("files")
             val files = buildList {
@@ -350,11 +511,17 @@ data class DownloadedChapter(
                     }
                 }
             }
+            val expected = if (obj.has("expectedCount") && !obj.isNull("expectedCount")) {
+                obj.optInt("expectedCount", -1).takeIf { it > 0 }
+            } else {
+                null
+            }
             return DownloadedChapter(
                 id = obj.optString("id"),
                 title = obj.optString("title"),
                 index = obj.optInt("index", 1),
-                files = files
+                files = files,
+                expectedCount = expected
             )
         }
     }
@@ -409,7 +576,7 @@ data class DownloadTaskState(
     val errorMessage: String
 ) {
     enum class Status {
-        RUNNING, DONE, FAILED, CANCELLED
+        RUNNING, PAUSED, DONE, FAILED, CANCELLED
     }
 }
 
@@ -561,7 +728,10 @@ data class PersistedState(
     val downloads: MutableMap<String, DownloadedAlbum> = mutableMapOf(),
     val bookmarks: MutableList<BookmarkItem> = mutableListOf(),
     val cachedAPIDomains: List<String> = emptyList(),
-    val domainsUpdatedAt: Double = 0.0
+    val cachedImageDomains: List<String> = emptyList(),
+    val domainsUpdatedAt: Double = 0.0,
+    val userProfile: JMUserProfile? = null,
+    val bookDisplays: MutableMap<String, BookDisplay> = mutableMapOf()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("settings", settings.toJson())
@@ -580,7 +750,12 @@ data class PersistedState(
         })
         put("bookmarks", JSONArray(bookmarks.map { it.toJson() }))
         put("cachedAPIDomains", JSONArray(cachedAPIDomains))
+        put("cachedImageDomains", JSONArray(cachedImageDomains))
         put("domainsUpdatedAt", domainsUpdatedAt)
+        if (userProfile != null) put("userProfile", userProfile.toJson())
+        put("bookDisplays", JSONObject().apply {
+            bookDisplays.forEach { (k, v) -> put(k, v.toJson()) }
+        })
     }
 
     companion object {
@@ -651,6 +826,26 @@ data class PersistedState(
                 }
             }
 
+            val cachedImageDomains = buildList {
+                obj.optJSONArray("cachedImageDomains")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }
+
+            val userProfile = JMUserProfile.fromJson(obj.optJSONObject("userProfile"))
+
+            val bookDisplays = mutableMapOf<String, BookDisplay>()
+            obj.optJSONObject("bookDisplays")?.let { bdObj ->
+                val keys = bdObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    BookDisplay.fromJson(bdObj.optJSONObject(key))?.let { bookDisplays[key] = it }
+                }
+            }
+
             return PersistedState(
                 settings = settings,
                 favorites = favorites,
@@ -660,7 +855,10 @@ data class PersistedState(
                 downloads = downloads,
                 bookmarks = bookmarks,
                 cachedAPIDomains = cachedAPIDomains,
-                domainsUpdatedAt = obj.optDouble("domainsUpdatedAt", 0.0)
+                cachedImageDomains = cachedImageDomains,
+                domainsUpdatedAt = obj.optDouble("domainsUpdatedAt", 0.0),
+                userProfile = userProfile,
+                bookDisplays = bookDisplays
             )
         }
     }

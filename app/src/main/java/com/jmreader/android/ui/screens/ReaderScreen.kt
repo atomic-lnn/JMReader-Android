@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.jmreader.android.core.BookDisplay
 import com.jmreader.android.core.ImageScaleMode
 import com.jmreader.android.core.ImageSizingHelper
 import com.jmreader.android.core.LocalStore
@@ -168,13 +169,25 @@ fun ReaderScreen(
     val stitchedCache = remember { mutableStateMapOf<String, Bitmap>() }
     val spreadCache = remember { mutableStateMapOf<String, Bitmap>() }
 
-    var readMode by remember { mutableStateOf(settings.readerMode) }
-    var scaleMode by remember { mutableStateOf(settings.imageScaleMode) }
-    var pageSpacing by remember { mutableStateOf(settings.pageSpacing) }
-    var widthPercent by remember { mutableIntStateOf(settings.readerWidthPercent) }
+    val bookPref = remember(config.albumId) { store.bookDisplay(config.albumId) }
+    var readMode by remember { mutableStateOf(bookPref?.mode ?: settings.readerMode) }
+    var scaleMode by remember { mutableStateOf(bookPref?.scale ?: settings.imageScaleMode) }
+    var pageSpacing by remember { mutableStateOf(bookPref?.spacing ?: settings.pageSpacing) }
+    var widthPercent by remember { mutableIntStateOf(bookPref?.width ?: settings.readerWidthPercent) }
     var autoStitchSlices by remember { mutableStateOf(settings.autoStitchSlices) }
     var keepAwake by remember { mutableStateOf(settings.keepScreenAwake) }
     var dimInDark by remember { mutableStateOf(settings.dimImagesInDarkMode) }
+
+    LaunchedEffect(readMode, scaleMode, pageSpacing, widthPercent) {
+        val matchesGlobal = readMode == settings.readerMode &&
+            scaleMode == settings.imageScaleMode &&
+            pageSpacing == settings.pageSpacing &&
+            widthPercent == settings.readerWidthPercent
+        store.setBookDisplay(
+            config.albumId,
+            if (matchesGlobal) null else BookDisplay(readMode, scaleMode, pageSpacing, widthPercent)
+        )
+    }
 
     var showBars by remember { mutableStateOf(true) }
     var showDisplayPanel by remember { mutableStateOf(false) }

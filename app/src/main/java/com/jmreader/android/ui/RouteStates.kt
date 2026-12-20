@@ -133,6 +133,7 @@ class LibraryRouteState {
     val authorScroll = ScrollPositionHolder()
     val histScroll = ScrollPositionHolder()
     val dlScroll = ScrollPositionHolder()
+    val cloudScroll = ScrollPositionHolder()
 }
 
 class PromoteMoreRouteState(val section: PromoteSection) {
