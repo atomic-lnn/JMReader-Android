@@ -308,14 +308,14 @@ fun AlbumDetailScreen(
 
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Surface(
                                         shape = CircleShape,
                                         color = jm.surface,
                                         border = BorderStroke(0.7.dp, jm.stroke),
                                         modifier = Modifier
+                                            .align(Alignment.CenterVertically)
                                             .clip(CircleShape)
                                             .clickable { copyAlbumId(cur.id) }
                                     ) {
@@ -346,7 +346,8 @@ fun AlbumDetailScreen(
                                         fontSize = 12.sp,
                                         color = jm.textDim,
                                         maxLines = 1,
-                                        softWrap = false
+                                        softWrap = false,
+                                        modifier = Modifier.align(Alignment.CenterVertically)
                                     )
                                 }
 
