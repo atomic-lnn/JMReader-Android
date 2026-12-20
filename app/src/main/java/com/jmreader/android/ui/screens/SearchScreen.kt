@@ -80,6 +80,7 @@ import com.jmreader.android.core.TagBlock
 import com.jmreader.android.core.TagFilterMode
 import com.jmreader.android.ui.SearchRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
+import com.jmreader.android.ui.components.LiquidGlassBackButton
 import com.jmreader.android.ui.rememberRestorableLazyGridState
 import com.jmreader.android.ui.theme.LocalJMColors
 import kotlinx.coroutines.CancellationException
@@ -268,10 +269,31 @@ fun SearchScreen(
         }
     }
 
+    fun resetTagSearchState() {
+        tagSearchJob?.cancel()
+        tagSearchGen++
+        isTagSearching = false
+        state.tagResults = emptyList()
+        state.tagPage = 1
+        state.tagTotal = 0
+        state.tagCanLoadMore = false
+        state.tagIsApproximate = false
+        state.tagHasSearched = false
+        state.tagErrorMsg = null
+        state.tagPickerExpanded = true
+        state.tagScroll.reset()
+    }
+
     fun toggleTagSelection(tag: String) {
         val cur = state.selectedTags
         if (cur.contains(tag)) {
-            state.selectedTags = cur - tag
+            val next = cur - tag
+            state.selectedTags = next
+            if (next.isEmpty()) {
+                resetTagSearchState()
+            } else if (state.tagHasSearched) {
+                triggerTagSearch(reset = true)
+            }
         } else if (cur.size < MAX_MULTI_TAGS) {
             state.selectedTags = cur + tag
         } else {
@@ -375,29 +397,25 @@ fun SearchScreen(
             .statusBarsPadding()
     ) {
         if (state.isMultiTagMode) {
-            // Multi-Tag Header
+            // Multi-Tag Header（左上角液态玻璃返回圆钮，与 iOS 版一致）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { handleBack() }) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = jm.text)
-                }
+                LiquidGlassBackButton(onClick = {
+                    focusManager.clearFocus()
+                    state.isMultiTagMode = false
+                })
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "多标签组合筛选",
-                    fontSize = 18.sp,
+                    text = "多标签筛选",
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = jm.text,
                     modifier = Modifier.weight(1f)
                 )
-                FilterChipPill(
-                    label = "关键词",
-                    selected = false,
-                    onClick = { state.isMultiTagMode = false }
-                )
-                Spacer(Modifier.width(8.dp))
             }
 
             // Selected tags & controls card
@@ -429,15 +447,8 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable {
-                                        tagSearchJob?.cancel()
-                                        tagSearchGen++
-                                        isTagSearching = false
                                         state.selectedTags = emptyList()
-                                        state.tagResults = emptyList()
-                                        state.tagHasSearched = false
-                                        state.tagErrorMsg = null
-                                        state.tagPickerExpanded = true
-                                        state.tagScroll.reset()
+                                        resetTagSearchState()
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
@@ -1249,11 +1260,12 @@ private fun TagBlockCard(
         border = BorderStroke(0.6.dp, jm.stroke),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
+                    .clickable(onClick = onToggleExpand)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -1277,8 +1289,8 @@ private fun TagBlockCard(
                 )
             }
             if (expanded) {
-                Spacer(Modifier.height(10.dp))
                 FlowRow(
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {

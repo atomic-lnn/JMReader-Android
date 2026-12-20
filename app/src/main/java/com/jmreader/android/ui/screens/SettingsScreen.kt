@@ -1,5 +1,7 @@
 package com.jmreader.android.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +92,7 @@ fun SettingsScreen(
     val lastRefreshMs by store.lastDomainRefreshMs.collectAsState()
 
     var alertMsg by remember { mutableStateOf<String?>(null) }
+    var updateReleaseUrl by remember { mutableStateOf<String?>(null) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var showProbeDialog by remember { mutableStateOf(false) }
     var showDomainEditor by remember { mutableStateOf(false) }
@@ -141,11 +145,35 @@ fun SettingsScreen(
     }
 
     if (alertMsg != null) {
+        val releaseUrl = updateReleaseUrl
         AlertDialog(
-            onDismissRequest = { alertMsg = null },
+            onDismissRequest = {
+                alertMsg = null
+                updateReleaseUrl = null
+            },
             title = { Text("提示") },
             text = { Text(alertMsg ?: "") },
-            confirmButton = { TextButton(onClick = { alertMsg = null }) { Text("好") } }
+            confirmButton = {
+                if (releaseUrl != null) {
+                    TextButton(onClick = {
+                        alertMsg = null
+                        updateReleaseUrl = null
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
+                        }
+                    }) { Text("前往下载") }
+                } else {
+                    TextButton(onClick = { alertMsg = null }) { Text("好") }
+                }
+            },
+            dismissButton = if (releaseUrl != null) {
+                {
+                    TextButton(onClick = {
+                        alertMsg = null
+                        updateReleaseUrl = null
+                    }) { Text("稍后") }
+                }
+            } else null
         )
     }
 
@@ -516,36 +544,13 @@ fun SettingsScreen(
                         onClick = {
                             if (isCheckingUpdate) return@SettingsRowButton
                             isCheckingUpdate = true
+                            updateReleaseUrl = null
                             scope.launch {
-                                val resultMsg = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val client = OkHttpClient.Builder()
-                                            .connectTimeout(10, TimeUnit.SECONDS)
-                                            .readTimeout(10, TimeUnit.SECONDS)
-                                            .build()
-                                        val req = Request.Builder()
-                                            .url("https://api.github.com/repos/atomic-lnn/JMReader-Android/releases/latest")
-                                            .header("User-Agent", "JMReader-Android")
-                                            .build()
-                                        client.newCall(req).execute().use { resp ->
-                                            if (resp.code == 404) {
-                                                return@use "当前版本 v${BuildConfig.VERSION_NAME}（仓库暂无已发布的 Release）。"
-                                            }
-                                            if (!resp.isSuccessful) {
-                                                return@use "检查更新失败（HTTP ${resp.code}）。"
-                                            }
-                                            val json = JSONObject(resp.body?.string() ?: "{}")
-                                            val tag = json.optString("tag_name", "")
-                                            val clean = tag.trim().trimStart('v', 'V')
-                                            if (clean == BuildConfig.VERSION_NAME) {
-                                                "当前已是最新版本 v${BuildConfig.VERSION_NAME}。"
-                                            } else {
-                                                "发现新版本 $tag（当前 v${BuildConfig.VERSION_NAME}），可前往 GitHub Releases 下载最新 .apk。"
-                                            }
-                                        }
-                                    }.getOrElse { "检查更新失败：${it.message}" }
+                                val (resultMsg, releaseLink) = withContext(Dispatchers.IO) {
+                                    checkGitHubAndroidUpdate(BuildConfig.VERSION_NAME)
                                 }
                                 isCheckingUpdate = false
+                                updateReleaseUrl = releaseLink
                                 alertMsg = resultMsg
                             }
                         }
@@ -742,6 +747,99 @@ private fun SettingsSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, fontSize = 14.5.sp, color = jm.text, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = jm.toggleTrackChecked,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White.copy(alpha = if (jm.isDark) 0.92f else 0.98f),
+                uncheckedTrackColor = jm.toggleTrackUnchecked,
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
     }
+}
+
+private fun checkGitHubAndroidUpdate(currentVersion: String): Pair<String, String?> {
+    val repoWeb = "https://github.com/atomic-lnn/JMReader-Android"
+    val latestWeb = "$repoWeb/releases/latest"
+    val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    // 1. 优先用 HEAD 重定向解析最新 Release tag，避免 api.github.com 60次/小时限流
+    val redirectResult = runCatching {
+        val headReq = Request.Builder()
+            .url(latestWeb)
+            .head()
+            .header("User-Agent", "JMReader-Android")
+            .build()
+        client.newCall(headReq).execute().use { resp ->
+            val finalUrl = resp.request.url.toString()
+            val segments = resp.request.url.pathSegments
+            val tagIdx = segments.indexOf("tag")
+            if (resp.code in 200..399 && tagIdx >= 0 && tagIdx + 1 < segments.size) {
+                val tag = segments[tagIdx + 1].trim()
+                if (tag.isNotEmpty()) tag to finalUrl else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    if (redirectResult != null) {
+        val (tag, url) = redirectResult
+        return formatUpdateMessage(tag, currentVersion, url)
+    }
+
+    // 2. 回退到 GitHub REST API
+    return runCatching {
+        val apiReq = Request.Builder()
+            .url("https://api.github.com/repos/atomic-lnn/JMReader-Android/releases/latest")
+            .header("User-Agent", "JMReader-Android")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        client.newCall(apiReq).execute().use { resp ->
+            when (resp.code) {
+                404 -> "当前版本 v$currentVersion（仓库暂无已发布的正式 Release，或网络节点拦截了 GitHub API）。" to null
+                403 -> "当前出口 IP 触发了 GitHub API 频率限制（HTTP 403），可直接打开 Releases 页面查看。" to latestWeb
+                in 200..299 -> {
+                    val json = JSONObject(resp.body?.string() ?: "{}")
+                    val tag = json.optString("tag_name", "").trim()
+                    val htmlUrl = json.optString("html_url", "").ifBlank { latestWeb }
+                    if (tag.isEmpty()) {
+                        "检查更新失败：未解析到版本号。" to null
+                    } else {
+                        formatUpdateMessage(tag, currentVersion, htmlUrl)
+                    }
+                }
+                else -> "检查更新失败（HTTP ${resp.code}）。" to null
+            }
+        }
+    }.getOrElse { "检查更新失败：${it.message}" to null }
+}
+
+private fun formatUpdateMessage(tag: String, currentVersion: String, releaseUrl: String): Pair<String, String?> {
+    val clean = tag.trim().trimStart('v', 'V')
+    return if (isVersionNewer(clean, currentVersion)) {
+        "发现新版本 $tag（当前 v$currentVersion），可前往 GitHub Releases 下载最新 .apk。" to releaseUrl
+    } else {
+        "当前已是最新版本 v$currentVersion（最新 Release：$tag）。" to null
+    }
+}
+
+private fun isVersionNewer(lhs: String, rhs: String): Boolean {
+    val a = lhs.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val b = rhs.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val count = maxOf(a.size, b.size)
+    for (i in 0 until count) {
+        val av = a.getOrElse(i) { 0 }
+        val bv = b.getOrElse(i) { 0 }
+        if (av != bv) return av > bv
+    }
+    return false
 }

@@ -1,6 +1,9 @@
 package com.jmreader.android.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
+import com.jmreader.android.ClipboardPromptHistory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -80,8 +83,12 @@ import com.jmreader.android.core.SearchScope
 import com.jmreader.android.ui.AlbumDetailRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.CoverImageView
+import com.jmreader.android.ui.components.LiquidGlassBackButton
+import com.jmreader.android.ui.components.LiquidGlassBox
 import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -147,6 +154,9 @@ fun AlbumDetailScreen(
 
     fun copyAlbumId(id: String) {
         clipboard.setText(AnnotatedString(id))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val ts = cm?.primaryClipDescription?.timestamp ?: -1L
+        ClipboardPromptHistory.markHandled(context.applicationContext, id, ts)
         Toast.makeText(context, "已复制车号 $id", Toast.LENGTH_SHORT).show()
     }
 
@@ -170,6 +180,7 @@ fun AlbumDetailScreen(
         }
     }
 
+    val detailHazeState = remember { HazeState() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -201,7 +212,10 @@ fun AlbumDetailScreen(
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(top = 64.dp, bottom = 110.dp, start = 16.dp, end = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .haze(state = detailHazeState)
                 ) {
                     // Header Info
                     item {
@@ -292,28 +306,32 @@ fun AlbumDetailScreen(
                                     }
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = jm.card,
+                                        color = jm.surface,
+                                        border = BorderStroke(0.7.dp, jm.stroke),
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .clickable { copyAlbumId(cur.id) }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
                                                 text = "JM${cur.id}",
-                                                fontSize = 11.5.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
-                                                color = jm.text
+                                                color = jm.text,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
-                                            Spacer(Modifier.width(4.dp))
+                                            Spacer(Modifier.width(5.dp))
                                             Icon(
                                                 imageVector = Icons.Rounded.ContentCopy,
                                                 contentDescription = "复制车号",
@@ -324,9 +342,11 @@ fun AlbumDetailScreen(
                                     }
 
                                     Text(
-                                        text = "· ${cur.chapters.size} 话" + if (cur.pageCount > 0) " · ${cur.pageCount} 页" else "",
+                                        text = "${cur.chapters.size} 话" + if (cur.pageCount > 0) " · ${cur.pageCount} 页" else "",
                                         fontSize = 12.sp,
-                                        color = jm.textDim
+                                        color = jm.textDim,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
 
@@ -808,20 +828,22 @@ fun AlbumDetailScreen(
                     }
                 }
 
-                // Sticky Bottom Read Bar
-                Surface(
+                // Sticky Bottom Read Bar（悬浮液态玻璃胶囊条）
+                LiquidGlassBox(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = jm.glassSurface,
-                    border = BorderStroke(0.8.dp, jm.glassBorder),
-                    shadowElevation = 10.dp
+                    shape = CircleShape,
+                    hazeState = detailHazeState,
+                    colors = jm,
+                    shadowElevation = 14.dp
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -868,37 +890,20 @@ fun AlbumDetailScreen(
             }
         }
 
-        // Top Floating Nav Bar
+        // Top Floating Nav Bar（液态玻璃返回 + 标题胶囊 + 更多圆钮）
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = CircleShape,
-                color = jm.glassSurface,
-                border = BorderStroke(0.8.dp, jm.glassBorder),
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "返回",
-                        tint = jm.text,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            LiquidGlassBackButton(onClick = onBack, hazeState = detailHazeState)
             Spacer(Modifier.weight(1f))
-            Surface(
+            LiquidGlassBox(
                 shape = CircleShape,
-                color = jm.glassSurface,
-                border = BorderStroke(0.8.dp, jm.glassBorder)
+                hazeState = detailHazeState,
+                shadowElevation = 8.dp
             ) {
                 Text(
                     text = "作品详情",
@@ -910,23 +915,20 @@ fun AlbumDetailScreen(
             }
             Spacer(Modifier.weight(1f))
             Box {
-                Surface(
+                LiquidGlassBox(
                     shape = CircleShape,
-                    color = jm.glassSurface,
-                    border = BorderStroke(0.8.dp, jm.glassBorder),
+                    hazeState = detailHazeState,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
+                        .size(42.dp)
                         .clickable(enabled = state.detail != null) { showMenu = true }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "更多",
-                            tint = jm.text,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "更多",
+                        tint = jm.text,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
                 DropdownMenu(
                     expanded = showMenu,

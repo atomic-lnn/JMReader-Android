@@ -36,6 +36,8 @@ import com.jmreader.android.ui.screens.SearchScreen
 import com.jmreader.android.ui.screens.SettingsScreen
 import com.jmreader.android.ui.theme.JMReaderTheme
 import com.jmreader.android.ui.theme.LocalJMColors
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import java.util.UUID
 
 sealed class AppRoute {
@@ -131,60 +133,67 @@ fun JMReaderApp(
 
     JMReaderTheme(preference = settings.theme) {
         val jm = LocalJMColors.current
+        val rootHazeState = remember { HazeState() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(jm.background)
         ) {
-            key(topRoute.routeKey) {
-                when (val route = topRoute) {
-                    is AppRoute.Root -> {
-                        when (currentTab) {
-                            MainTab.LIBRARY -> LibraryScreen(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .haze(state = rootHazeState)
+            ) {
+                key(topRoute.routeKey) {
+                    when (val route = topRoute) {
+                        is AppRoute.Root -> {
+                            when (currentTab) {
+                                MainTab.LIBRARY -> LibraryScreen(
+                                    store = store,
+                                    state = libraryState,
+                                    onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                    onOpenAuthor = { author -> openSearch(author, SearchScope.AUTHOR) },
+                                    onOpenReader = { cfg -> readerConfig = cfg }
+                                )
+                                MainTab.DISCOVER -> HomeScreen(
+                                    store = store,
+                                    state = homeState,
+                                    onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                    onOpenPromoteSection = { sec -> pushRoute(AppRoute.PromoteMore(sec)) }
+                                )
+                                MainTab.SETTINGS -> SettingsScreen(
+                                    store = store,
+                                    scrollHolder = settingsScroll
+                                )
+                            }
+                        }
+                        is AppRoute.Search -> {
+                            SearchScreen(
                                 store = store,
-                                state = libraryState,
-                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
-                                onOpenAuthor = { author -> openSearch(author, SearchScope.AUTHOR) },
-                                onOpenReader = { cfg -> readerConfig = cfg }
-                            )
-                            MainTab.DISCOVER -> HomeScreen(
-                                store = store,
-                                state = homeState,
-                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
-                                onOpenPromoteSection = { sec -> pushRoute(AppRoute.PromoteMore(sec)) }
-                            )
-                            MainTab.SETTINGS -> SettingsScreen(
-                                store = store,
-                                scrollHolder = settingsScroll
+                                state = route.state,
+                                onBack = { popRoute(route.routeKey) },
+                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
                             )
                         }
-                    }
-                    is AppRoute.Search -> {
-                        SearchScreen(
-                            store = store,
-                            state = route.state,
-                            onBack = { popRoute(route.routeKey) },
-                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
-                        )
-                    }
-                    is AppRoute.AlbumDetail -> {
-                        AlbumDetailScreen(
-                            albumId = route.albumId,
-                            store = store,
-                            state = route.state,
-                            onBack = { popRoute(route.routeKey) },
-                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
-                            onOpenSearch = { kw, sc -> openSearch(kw, sc) },
-                            onOpenReader = { cfg -> readerConfig = cfg }
-                        )
-                    }
-                    is AppRoute.PromoteMore -> {
-                        PromoteSectionScreen(
-                            state = route.state,
-                            store = store,
-                            onBack = { popRoute(route.routeKey) },
-                            onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
-                        )
+                        is AppRoute.AlbumDetail -> {
+                            AlbumDetailScreen(
+                                albumId = route.albumId,
+                                store = store,
+                                state = route.state,
+                                onBack = { popRoute(route.routeKey) },
+                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) },
+                                onOpenSearch = { kw, sc -> openSearch(kw, sc) },
+                                onOpenReader = { cfg -> readerConfig = cfg }
+                            )
+                        }
+                        is AppRoute.PromoteMore -> {
+                            PromoteSectionScreen(
+                                state = route.state,
+                                store = store,
+                                onBack = { popRoute(route.routeKey) },
+                                onOpenAlbum = { id -> pushRoute(AppRoute.AlbumDetail(id)) }
+                            )
+                        }
                     }
                 }
             }
@@ -194,6 +203,7 @@ fun JMReaderApp(
                     currentTab = currentTab,
                     onSelectTab = { currentTab = it },
                     onOpenSearch = { openSearch() },
+                    hazeState = rootHazeState,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
@@ -207,6 +217,7 @@ fun JMReaderApp(
                         pushRoute(AppRoute.AlbumDetail(code))
                     },
                     onDismiss = onClearClipboardCode,
+                    hazeState = rootHazeState,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()

@@ -1,20 +1,29 @@
 package com.jmreader.android.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
@@ -36,7 +46,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,25 +53,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jmreader.android.core.AlbumSummary
 import com.jmreader.android.core.ImageSizingHelper
 import com.jmreader.android.core.LocalStore
+import com.jmreader.android.ui.theme.JMColors
 import com.jmreader.android.ui.theme.LocalJMColors
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeChild
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -71,6 +88,150 @@ enum class MainTab(val title: String) {
     LIBRARY("书架"),
     DISCOVER("发现"),
     SETTINGS("我的")
+}
+
+/**
+ * 悬浮液态玻璃容器：
+ * - 传入 [hazeState] 时，Android 12+ 启用实时 GPU 背景模糊（RenderEffect），旧系统自动回退为高通透半透明材质；
+ * - 叠加上缘镜面高光与菲涅尔渐变描边，保持与 iOS 26 Liquid Glass 一致的通透层次。
+ */
+@Composable
+fun LiquidGlassBox(
+    modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+    hazeState: HazeState? = null,
+    colors: JMColors = LocalJMColors.current,
+    shadowElevation: Dp = 12.dp,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val shadowColor = if (colors.isDark) Color.Black.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.14f)
+    val baseModifier = modifier
+        .shadow(
+            elevation = shadowElevation,
+            shape = shape,
+            ambientColor = shadowColor,
+            spotColor = shadowColor
+        )
+        .clip(shape)
+        .then(
+            if (hazeState != null) {
+                Modifier.hazeChild(state = hazeState, style = colors.hazeStyle())
+            } else {
+                Modifier.background(colors.glassSurface)
+            }
+        )
+        .background(colors.glassSheenBrush())
+        .border(BorderStroke(0.9.dp, colors.glassRimBrush()), shape)
+
+    Box(
+        modifier = baseModifier,
+        contentAlignment = contentAlignment,
+        content = content
+    )
+}
+
+@Composable
+fun LiquidGlassBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
+    colors: JMColors = LocalJMColors.current
+) {
+    LiquidGlassBox(
+        modifier = modifier
+            .size(42.dp)
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        hazeState = hazeState,
+        colors = colors,
+        shadowElevation = 8.dp
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = "返回",
+            tint = colors.text,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/**
+ * 带弹簧滑动高亮指示器的液态玻璃分段胶囊条。
+ */
+@Composable
+fun LiquidSegmentedBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    hazeState: HazeState? = null
+) {
+    if (labels.isEmpty()) return
+    val jm = LocalJMColors.current
+    val safeIdx = selectedIndex.coerceIn(0, labels.lastIndex)
+
+    LiquidGlassBox(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp),
+        shape = CircleShape,
+        hazeState = hazeState,
+        colors = jm,
+        shadowElevation = 6.dp
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp)
+        ) {
+            val segWidth = maxWidth / labels.size
+            val thumbOffset by animateDpAsState(
+                targetValue = segWidth * safeIdx,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "segmentThumbOffset"
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .width(segWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(jm.activeThumb)
+                    .border(BorderStroke(0.6.dp, jm.activeThumbBorder), CircleShape)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                labels.forEachIndexed { idx, label ->
+                    val selected = idx == safeIdx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable { onSelect(idx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = if (labels.size >= 5) 12.sp else 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) jm.text else jm.textDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -156,16 +317,25 @@ fun AlbumGridCard(
     modifier: Modifier = Modifier
 ) {
     val jm = LocalJMColors.current
+    val coverShape = RoundedCornerShape(13.dp)
+    val shadowColor = if (jm.isDark) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.12f)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.74f)
-                .clip(RoundedCornerShape(10.dp))
+                .shadow(
+                    elevation = 6.dp,
+                    shape = coverShape,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor
+                )
+                .clip(coverShape)
+                .border(BorderStroke(0.6.dp, jm.stroke), coverShape)
         ) {
             CoverImageView(
                 albumId = album.id,
@@ -179,7 +349,7 @@ fun AlbumGridCard(
                         .padding(6.dp)
                         .size(22.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f)),
+                        .background(Color.Black.copy(alpha = 0.52f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -219,85 +389,111 @@ fun FloatingBottomDock(
     currentTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
     onOpenSearch: () -> Unit,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     val jm = LocalJMColors.current
+    val items = remember {
+        listOf(
+            Triple(MainTab.LIBRARY, Icons.Rounded.Book, "书架"),
+            Triple(MainTab.DISCOVER, Icons.Rounded.Explore, "发现"),
+            Triple(MainTab.SETTINGS, Icons.Rounded.Person, "我的")
+        )
+    }
+    val activeIdx = items.indexOfFirst { it.first == currentTab }.coerceAtLeast(0)
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            modifier = Modifier.weight(1f),
+        LiquidGlassBox(
+            modifier = Modifier
+                .weight(1f)
+                .height(58.dp),
             shape = CircleShape,
-            color = jm.glassSurface,
-            border = BorderStroke(0.8.dp, jm.glassBorder),
-            shadowElevation = 10.dp
+            hazeState = hazeState,
+            colors = jm,
+            shadowElevation = 14.dp
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .padding(5.dp)
             ) {
-                val items = listOf(
-                    Triple(MainTab.LIBRARY, Icons.Rounded.Book, "书架"),
-                    Triple(MainTab.DISCOVER, Icons.Rounded.Explore, "发现"),
-                    Triple(MainTab.SETTINGS, Icons.Rounded.Person, "我的")
+                val tabWidth = maxWidth / items.size
+                val thumbOffset by animateDpAsState(
+                    targetValue = tabWidth * activeIdx,
+                    animationSpec = spring(
+                        dampingRatio = 0.80f,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "dockThumbOffset"
                 )
-                items.forEach { (tab, icon, label) ->
-                    val selected = tab == currentTab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(if (selected) jm.accent.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable { onSelectTab(tab) }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (selected) jm.text else jm.textDim,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(Modifier.height(1.dp))
-                            Text(
-                                text = label,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) jm.text else jm.textDim
-                            )
+
+                Box(
+                    modifier = Modifier
+                        .offset(x = thumbOffset)
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(jm.activeThumb)
+                        .border(BorderStroke(0.6.dp, jm.activeThumbBorder), CircleShape)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items.forEach { (tab, icon, label) ->
+                        val selected = tab == currentTab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .clickable { onSelectTab(tab) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) jm.text else jm.textDim,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = label,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) jm.text else jm.textDim
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Surface(
+        LiquidGlassBox(
             modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
+                .size(58.dp)
                 .clickable(onClick = onOpenSearch),
             shape = CircleShape,
-            color = jm.glassSurface,
-            border = BorderStroke(0.8.dp, jm.glassBorder),
-            shadowElevation = 10.dp
+            hazeState = hazeState,
+            colors = jm,
+            shadowElevation = 14.dp
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "搜索",
-                    tint = jm.text,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "搜索",
+                tint = jm.text,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
@@ -307,26 +503,41 @@ fun ClipboardCodeBanner(
     code: String,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     val jm = LocalJMColors.current
-    Surface(
+    var dragAccum by remember(code) { mutableFloatStateOf(0f) }
+
+    LiquidGlassBox(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .pointerInput(code) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onVerticalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                    onDragEnd = {
+                        if (dragAccum < -28f) onDismiss()
+                        dragAccum = 0f
+                    }
+                )
+            },
         shape = CircleShape,
-        color = jm.glassSurface,
-        border = BorderStroke(0.8.dp, jm.glassBorder),
-        shadowElevation = 8.dp
+        hazeState = hazeState,
+        colors = jm,
+        shadowElevation = 12.dp
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Rounded.Tag,
                 contentDescription = null,
-                tint = jm.starAccent,
+                tint = jm.text,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(8.dp))
@@ -342,25 +553,31 @@ fun ClipboardCodeBanner(
             Surface(
                 shape = CircleShape,
                 color = jm.accent,
-                modifier = Modifier.clickable(onClick = onOpen)
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpen)
             ) {
                 Text(
                     text = "直达",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = jm.accentForeground,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                 )
             }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(30.dp)
+            Spacer(Modifier.width(2.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "关闭",
                     tint = jm.textDim,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -378,39 +595,45 @@ fun AppLockOverlay(
             .background(jm.background),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(32.dp)
+        LiquidGlassBox(
+            shape = RoundedCornerShape(28.dp),
+            colors = jm,
+            modifier = Modifier.padding(28.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = jm.text,
-                modifier = Modifier.size(48.dp)
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "已开启隐私保护锁",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = jm.text
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "验证指纹、面容或锁屏密码后继续阅读",
-                fontSize = 13.sp,
-                color = jm.textDim
-            )
-            Spacer(Modifier.height(22.dp))
-            Button(
-                onClick = onUnlockClick,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = jm.accent,
-                    contentColor = jm.accentForeground
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 28.dp)
             ) {
-                Text("解锁", modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = jm.text,
+                    modifier = Modifier.size(46.dp)
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "已开启隐私保护锁",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = jm.text
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "验证指纹、面容或锁屏密码后继续阅读",
+                    fontSize = 13.sp,
+                    color = jm.textDim
+                )
+                Spacer(Modifier.height(22.dp))
+                Button(
+                    onClick = onUnlockClick,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = jm.accent,
+                        contentColor = jm.accentForeground
+                    )
+                ) {
+                    Text("解锁", modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+                }
             }
         }
     }

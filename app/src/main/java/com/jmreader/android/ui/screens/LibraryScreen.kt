@@ -83,6 +83,7 @@ import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.ui.LibraryRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.CoverImageView
+import com.jmreader.android.ui.components.LiquidSegmentedBar
 import com.jmreader.android.ui.components.LoginDialog
 import com.jmreader.android.ui.rememberRestorableLazyGridState
 import com.jmreader.android.ui.rememberRestorableLazyListState
@@ -322,44 +323,19 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        // Segmented tabs
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = CircleShape,
-            color = jm.card
-        ) {
-            Row(modifier = Modifier.padding(3.dp)) {
-                listOf(
-                    "收藏(${favorites.size})",
-                    "作者(${favoriteAuthors.size})",
-                    "历史(${history.size})",
-                    "离线(${downloads.size})",
-                    "云端"
-                ).forEachIndexed { idx, label ->
-                    val selected = idx == state.subTab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(if (selected) jm.accent else Color.Transparent)
-                            .clickable { state.subTab = idx }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) jm.accentForeground else jm.textDim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
+        // Segmented tabs（弹簧液态玻璃滑块）
+        LiquidSegmentedBar(
+            labels = listOf(
+                "收藏(${favorites.size})",
+                "作者(${favoriteAuthors.size})",
+                "历史(${history.size})",
+                "离线(${downloads.size})",
+                "云端"
+            ),
+            selectedIndex = state.subTab,
+            onSelect = { idx -> state.subTab = idx },
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
         Spacer(Modifier.height(8.dp))
 

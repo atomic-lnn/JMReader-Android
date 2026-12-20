@@ -114,9 +114,12 @@ import com.jmreader.android.core.PhotoDetail
 import com.jmreader.android.core.ReaderLaunchConfig
 import com.jmreader.android.core.ReaderMode
 import com.jmreader.android.core.ReadingProgress
+import com.jmreader.android.ui.components.LiquidGlassBox
 import com.jmreader.android.ui.theme.JMColors
 import com.jmreader.android.ui.theme.LocalJMColors
 import com.jmreader.android.ui.theme.jmColorsFor
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -521,12 +524,18 @@ fun ReaderScreen(
         }
     }
 
+    val readerHazeState = remember { HazeState() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(barColors.background)
     ) {
-        when {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .haze(state = readerHazeState)
+        ) {
+            when {
             isLoadingChapter -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -935,20 +944,29 @@ fun ReaderScreen(
                 }
             }
         }
+        }
 
-        // Top & Bottom Bars Overlay
+        // Top & Bottom Bars Overlay（悬浮圆角液态玻璃顶底栏）
         Column(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
                 visible = showBars,
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it }
             ) {
-                Surface(color = barColors.glassSurface, border = BorderStroke(0.5.dp, barColors.stroke)) {
+                LiquidGlassBox(
+                    shape = RoundedCornerShape(24.dp),
+                    hazeState = readerHazeState,
+                    colors = barColors,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { saveCurrentProgress(); onClose() }) {
@@ -1027,12 +1045,20 @@ fun ReaderScreen(
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 }
             ) {
-                Surface(color = barColors.glassSurface, border = BorderStroke(0.5.dp, barColors.stroke)) {
+                LiquidGlassBox(
+                    shape = RoundedCornerShape(24.dp),
+                    hazeState = readerHazeState,
+                    colors = barColors,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1186,12 +1212,20 @@ fun ReaderScreen(
                 enter = fadeIn() + slideInVertically { it },
                 exit = fadeOut() + slideOutVertically { it }
             ) {
-                Surface(color = barColors.glassSurface, border = BorderStroke(0.5.dp, barColors.stroke)) {
+                LiquidGlassBox(
+                    shape = RoundedCornerShape(24.dp),
+                    hazeState = readerHazeState,
+                    colors = barColors,
+                    shadowElevation = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

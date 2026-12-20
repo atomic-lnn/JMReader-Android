@@ -70,9 +70,14 @@ import com.jmreader.android.ui.HomeRouteState
 import com.jmreader.android.ui.PromoteMoreRouteState
 import com.jmreader.android.ui.components.AlbumGridCard
 import com.jmreader.android.ui.components.DirectCodeDialog
+import com.jmreader.android.ui.components.LiquidGlassBackButton
+import com.jmreader.android.ui.components.LiquidGlassBox
+import com.jmreader.android.ui.components.LiquidSegmentedBar
 import com.jmreader.android.ui.rememberRestorableLazyGridState
 import com.jmreader.android.ui.rememberRestorableLazyListState
 import com.jmreader.android.ui.theme.LocalJMColors
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -210,16 +215,13 @@ fun HomeScreen(
                 color = jm.text,
                 modifier = Modifier.weight(1f)
             )
-            Surface(
+            LiquidGlassBox(
                 shape = CircleShape,
-                color = jm.glassSurface,
-                border = BorderStroke(0.8.dp, jm.glassBorder),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { showDirectDialog = true }
+                shadowElevation = 6.dp,
+                modifier = Modifier.clickable { showDirectDialog = true }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -239,36 +241,15 @@ fun HomeScreen(
             }
         }
 
-        // 3 Top Tabs: 推荐 / 最新 / 热门榜
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = CircleShape,
-            color = jm.card
-        ) {
-            Row(modifier = Modifier.padding(3.dp)) {
-                DiscoverSectionTab.entries.forEach { tab ->
-                    val selected = tab == state.activeTab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(if (selected) jm.accent else Color.Transparent)
-                            .clickable { state.activeTab = tab }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tab.title,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) jm.accentForeground else jm.textDim
-                        )
-                    }
-                }
-            }
-        }
+        // 3 Top Tabs: 推荐 / 最新 / 热门榜（弹簧液态玻璃滑块）
+        LiquidSegmentedBar(
+            labels = DiscoverSectionTab.entries.map { it.title },
+            selectedIndex = DiscoverSectionTab.entries.indexOf(state.activeTab),
+            onSelect = { idx ->
+                DiscoverSectionTab.entries.getOrNull(idx)?.let { state.activeTab = it }
+            },
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
         Spacer(Modifier.height(8.dp))
 
@@ -573,42 +554,22 @@ fun PromoteSectionScreen(
         if (shouldLoadMore) loadPage(state.page + 1)
     }
 
-    Column(
+    val promoteHaze = remember { HazeState() }
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(jm.background)
             .statusBarsPadding()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = jm.text
-                )
-            }
-            Text(
-                text = section.title,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = jm.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 64.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .haze(state = promoteHaze)
         ) {
             items(state.items, key = { it.id }) { item ->
                 AlbumGridCard(
@@ -630,6 +591,30 @@ fun PromoteSectionScreen(
                     }
                 }
             }
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidGlassBackButton(onClick = onBack, hazeState = promoteHaze)
+            Spacer(Modifier.weight(1f))
+            LiquidGlassBox(shape = CircleShape, hazeState = promoteHaze, shadowElevation = 8.dp) {
+                Text(
+                    text = section.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = jm.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.size(42.dp))
         }
     }
 }
