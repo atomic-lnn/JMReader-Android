@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -398,7 +399,8 @@ class JMAPIClient(
         var lastErr: Throwable = JMAPIException("动态域名配置获取失败")
         for (job in jobs) {
             val outcome = job.await()
-            outcome.onSuccess { parsed ->
+            val parsed = outcome.getOrNull()
+            if (parsed != null) {
                 jobs.forEach { it.cancel() }
                 lock.withLock {
                     dynamicAPIDomains = parsed
@@ -408,7 +410,9 @@ class JMAPIClient(
                     }
                 }
                 return@coroutineScope parsed
-            }.onFailure { err ->
+            }
+            val err = outcome.exceptionOrNull()
+            if (err != null) {
                 if (err is CancellationException) throw err
                 lastErr = err
             }
@@ -657,9 +661,9 @@ class JMAPIClient(
             var remaining = domains.size
 
             val jobs = domains.mapIndexed { idx, domain ->
-                async(Dispatchers.IO) {
+                launch(Dispatchers.IO) {
                     if (idx > 0) delay(idx * 450L)
-                    if (winner.isCompleted) return@async
+                    if (winner.isCompleted) return@launch
                     try {
                         val res = performSingleAPIRequest(domain, path, query, method, formBody, includeAuth, secret)
                         winner.complete(domain to res)
@@ -1767,18 +1771,18 @@ class JMAPIClient(
         var remaining = candidates.size
 
         val jobs = candidates.mapIndexed { idx, (domain, urls) ->
-            async(Dispatchers.IO) {
+            launch(Dispatchers.IO) {
                 if (idx > 0) delay(idx * 750L)
-                if (winner.isCompleted) return@async
+                if (winner.isCompleted) return@launch
                 var domainErr: Throwable = JMAPIException("图片加载失败")
                 var hitNotFound = false
                 for ((uIdx, url) in urls.withIndex()) {
-                    if (winner.isCompleted) return@async
+                    if (winner.isCompleted) return@launch
                     try {
                         val res = client.newCall(makeImageRequest(url)).awaitBytes()
                         if (res.isSuccessful && res.body.size > minBytes && OfflineExportHelper.isValidImageBytes(res.body)) {
                             winner.complete(res.body to domain)
-                            return@async
+                            return@launch
                         }
                         if (res.code == 404 && uIdx + 1 < urls.size) {
                             continue

@@ -382,16 +382,17 @@ fun SettingsScreen(
                         title = if (isSyncingSetting) "正在同步官方配置…" else "同步官方协议配置 (/setting)",
                         subtitle = "当前协议版本 v${store.api.activeAppVersion} · 自动获取官方图床与切片参数",
                         onClick = {
-                            if (isSyncingSetting) return@SettingsRowButton
-                            isSyncingSetting = true
-                            scope.launch {
-                                val res = store.syncServerSettingIfNeeded(force = true)
-                                isSyncingSetting = false
-                                alertMsg = if (res != null) {
-                                    "同步成功：\n协议版本：${res.appVersion}\n官方图床：${res.imageHosts.ifEmpty { listOf("使用内置") }.joinToString(", ")}" +
-                                        (res.scrambleId?.let { "\nScramble ID：$it" } ?: "")
-                                } else {
-                                    "同步 /setting 失败，请检查网络连接或先测速选线。"
+                            if (!isSyncingSetting) {
+                                isSyncingSetting = true
+                                scope.launch {
+                                    val res = store.syncServerSettingIfNeeded(force = true)
+                                    isSyncingSetting = false
+                                    alertMsg = if (res != null) {
+                                        "同步成功：\n协议版本：${res.appVersion}\n官方图床：${res.imageHosts.ifEmpty { listOf("使用内置") }.joinToString(", ")}" +
+                                            (res.scrambleId?.let { "\nScramble ID：$it" } ?: "")
+                                    } else {
+                                        "同步 /setting 失败，请检查网络连接或先测速选线。"
+                                    }
                                 }
                             }
                         }

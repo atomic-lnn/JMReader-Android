@@ -152,10 +152,10 @@ fun LibraryScreen(
                         folderId = selectedFolderId,
                         order = cloudOrder
                     )
-                    Triple(res.items, res.total, res.folders)
+                    Triple<List<AlbumSummary>, Int, List<JMFavoriteFolder>?>(res.items, res.total, res.folders)
                 } else {
                     val (list, total) = store.api.cloudWatchList(page = targetPage)
-                    Triple(list, total, null)
+                    Triple<List<AlbumSummary>, Int, List<JMFavoriteFolder>?>(list, total, null)
                 }
             }.onSuccess { (items, total, folders) ->
                 if (folders != null) cloudFolders = folders
@@ -224,16 +224,17 @@ fun LibraryScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val name = newFolderName.trim()
-                    if (name.isEmpty()) return@TextButton
-                    showCreateFolderDialog = false
-                    newFolderName = ""
-                    scope.launch {
-                        runCatching { store.api.createFavoriteFolder(name) }
-                            .onSuccess { msg ->
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                loadCloud(reset = true)
-                            }
-                            .onFailure { err -> dialogMessage = err.message ?: "创建失败" }
+                    if (name.isNotEmpty()) {
+                        showCreateFolderDialog = false
+                        newFolderName = ""
+                        scope.launch {
+                            runCatching { store.api.createFavoriteFolder(name) }
+                                .onSuccess { msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    loadCloud(reset = true)
+                                }
+                                .onFailure { err -> dialogMessage = err.message ?: "创建失败" }
+                        }
                     }
                 }) { Text("创建") }
             },
