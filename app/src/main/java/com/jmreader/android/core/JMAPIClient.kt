@@ -710,7 +710,7 @@ class JMAPIClient(
 
     private fun extractAVSFromCookies(setCookies: List<String>): String? {
         val regex = Regex("""AVS=([^;,\s]+)""")
-        for raw in setCookies {
+        for (raw in setCookies) {
             val m = regex.find(raw)
             val token = m?.groupValues?.getOrNull(1)?.trim()
             if (!token.isNullOrEmpty()) return token
